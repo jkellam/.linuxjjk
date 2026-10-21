@@ -1,0 +1,77 @@
+#!/bin/bash
+# scanpdf -- scan everything in the Canon MF743Cdw's document feeder, both
+# sides, in color, into one PDF.
+#
+# usage: scanpdf [--legal] [output.pdf]
+#
+# With no output name the PDF goes to ~/Documents/Scanned Documents, named
+# for the time of the scan. Pages are letter size unless --legal is given.
+#
+# 300 dpi is the highest resolution the scanner offers over eSCL (the network
+# protocol sane-airscan speaks), so that is what "high resolution" means here.
+# The device is the static entry in /etc/sane.d/airscan.conf; mDNS discovery
+# does not reach across the VLANs.
+
+DEVICE="airscan:e0:Canon MF743Cdw"
+ESCL="http://printer.home/eSCL"     # must match the airscan.conf entry
+OUTDIR="$HOME/Documents/Scanned Documents"
+
+height=279.4                        # letter, in mm
+out=""
+for arg in "$@"; do
+    case "$arg" in
+        --legal)   height=355.6 ;;
+        -h|--help) sed -n '2,13s/^# \{0,1\}//p' "$0"; exit 0 ;;
+        -*)        echo "scanpdf: unknown option: $arg" >&2; exit 2 ;;
+        *)         [ -n "$out" ] && { echo "scanpdf: only one output file, please" >&2; exit 2; }
+                   out="$arg" ;;
+    esac
+done
+
+# Ask the scanner for its status first. When its web service stops answering,
+# scanimage just sits there silently; this turns that into a message.
+status_xml=$(curl -s --max-time 10 "$ESCL/ScannerStatus")
+if [ -z "$status_xml" ]; then
+    echo "scanpdf: the scanner is not answering at $ESCL" >&2
+    echo "scanpdf: it can go quiet for a few minutes after a scan; wait and try again" >&2
+    exit 1
+fi
+if [[ "$status_xml" == *ScannerAdfEmpty* ]]; then
+    echo "scanpdf: the document feeder is empty" >&2
+    exit 1
+fi
+
+if [ -z "$out" ]; then
+    mkdir -p "$OUTDIR" || exit 1
+    out="$OUTDIR/scan_$(date +%Y%m%d_%H%M%S).pdf"
+fi
+case "$out" in *.pdf|*.PDF) ;; *) out="$out.pdf" ;; esac
+if [ -e "$out" ]; then
+    echo "scanpdf: $out already exists; not overwriting it" >&2
+    exit 1
+fi
+
+# Scan into a temp file beside the output and rename it into place at the end,
+# so a jam or an empty feeder never leaves a half-written PDF behind.
+tmp=$(mktemp --tmpdir="$(dirname -- "$out")" .scanpdf.XXXXXX.pdf) || exit 1
+trap 'rm -f -- "$tmp"' EXIT
+
+scanimage -d "$DEVICE" \
+    --source "ADF Duplex" --mode Color --resolution 300 \
+    -l 0 -t 0 -x 215.9 -y "$height" \
+    --format=pdf --batch="$tmp" \
+    --progress
+status=$?
+
+if [ ! -s "$tmp" ]; then
+    echo "scanpdf: nothing was scanned (is the document in the feeder?)" >&2
+    exit 1
+fi
+if [ $status -ne 0 ]; then
+    echo "scanpdf: scanimage stopped with status $status; keeping what it scanned" >&2
+fi
+
+chmod "$(printf %o $(( 0666 & ~0$(umask) )))" -- "$tmp"   # mktemp made it 0600
+mv -- "$tmp" "$out" || exit 1
+trap - EXIT
+echo "$out"

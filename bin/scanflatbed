@@ -1,0 +1,67 @@
+#!/bin/bash
+# scanflatbed -- take one color scan from the Canon MF743Cdw's flatbed glass,
+# into a PDF.
+#
+# usage: scanflatbed [output.pdf]
+#
+# With no output name the PDF goes to ~/Documents/Scanned Documents, named
+# for the time of the scan.
+#
+# The scan area is letter size from the top-left corner of the glass. The
+# scanner cannot detect a document's size itself (its eSCL capabilities offer
+# no auto-detect), so a smaller original comes out on a letter-size page.
+# 300 dpi is the highest resolution the scanner offers over eSCL.
+
+DEVICE="airscan:e0:Canon MF743Cdw"
+ESCL="http://printer.home/eSCL"     # must match the airscan.conf entry
+OUTDIR="$HOME/Documents/Scanned Documents"
+
+out=""
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help) sed -n '2,13s/^# \{0,1\}//p' "$0"; exit 0 ;;
+        -*)        echo "scanflatbed: unknown option: $arg" >&2; exit 2 ;;
+        *)         [ -n "$out" ] && { echo "scanflatbed: only one output file, please" >&2; exit 2; }
+                   out="$arg" ;;
+    esac
+done
+
+# Ask the scanner for its status first. When its web service stops answering,
+# scanimage just sits there silently; this turns that into a message.
+if [ -z "$(curl -s --max-time 10 "$ESCL/ScannerStatus")" ]; then
+    echo "scanflatbed: the scanner is not answering at $ESCL" >&2
+    echo "scanflatbed: it can go quiet for a few minutes after a scan; wait and try again" >&2
+    exit 1
+fi
+
+if [ -z "$out" ]; then
+    mkdir -p "$OUTDIR" || exit 1
+    out="$OUTDIR/scan_$(date +%Y%m%d_%H%M%S).pdf"
+fi
+case "$out" in *.pdf|*.PDF) ;; *) out="$out.pdf" ;; esac
+if [ -e "$out" ]; then
+    echo "scanflatbed: $out already exists; not overwriting it" >&2
+    exit 1
+fi
+
+# Scan into a temp file beside the output and rename it into place at the end,
+# so a failed scan never leaves a half-written PDF behind.
+tmp=$(mktemp --tmpdir="$(dirname -- "$out")" .scanflatbed.XXXXXX.pdf) || exit 1
+trap 'rm -f -- "$tmp"' EXIT
+
+scanimage -d "$DEVICE" \
+    --source Flatbed --mode Color --resolution 300 \
+    -l 0 -t 0 -x 215.9 -y 279.4 \
+    --format=pdf -o "$tmp" \
+    --progress
+status=$?
+
+if [ $status -ne 0 ] || [ ! -s "$tmp" ]; then
+    echo "scanflatbed: the scan failed (scanimage status $status)" >&2
+    exit 1
+fi
+
+chmod "$(printf %o $(( 0666 & ~0$(umask) )))" -- "$tmp"   # mktemp made it 0600
+mv -- "$tmp" "$out" || exit 1
+trap - EXIT
+echo "$out"
