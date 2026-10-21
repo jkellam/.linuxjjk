@@ -31,8 +31,10 @@ always a screen of green.
 | 5 | VS Code setup | Installs/verifies the Brief–SlickEdit parity setup in `vscode-setup/` (settings, keybindings, fonts, helper extension). |
 | 6 | `bin/` | Restores the execute bit, which a round trip through a vfat USB stick silently drops. |
 | 7 | Cinnamon shortcuts | Installs the monitor-input keybinding. Says so and moves on where Cinnamon is not running. |
-| 8 | `kdotool` | On Plasma, checks that `kdotool` 0.3.0+ is installed for the current-desktop test behind `code`. Silent elsewhere. |
-| 9 | Groups | Offers to add you to `dialout` (serial/USB-serial) and `i2c` (`ddcutil`). Last, because it is the only check that wants a sudo password. |
+| 8 | `kdotool` | On Plasma, installs or upgrades `kdotool` to 0.3.0+ for the current-desktop test behind `code`, building it from crates.io into `~/.local/bin`. Missing build dependencies (`cargo`, `dbus-devel`) are installed with `sudo dnf`. Fails the run if a new enough `kdotool` is still not on `PATH` at the end. Silent elsewhere. |
+| 9 | Groups | Offers to add you to `dialout` (serial/USB-serial) and `i2c` (`ddcutil`). |
+
+Checks 8 and 9 come last because they are the only ones that can want a sudo password.
 
 Output colours mean one specific thing:
 
@@ -130,9 +132,9 @@ notices when the shipped payload moves on. See `vscode-setup/setting-up-vscode.m
 
 ## Requirements
 
-`bash` and `git` are the only hard ones. Everything else is optional and skipped silently when
-absent: `ddcutil` (monitor switching), `wmctrl` / `kdotool` (the current-desktop test behind `code`
-on Cinnamon / Plasma 6), `gsettings` (Cinnamon keybindings), the `code` CLI (VS Code setup),
+`bash` and `git` are the only hard ones, plus `kdotool` on Plasma 6, which `init` installs itself
+(check 8). Everything else is optional and skipped silently when absent: `ddcutil` (monitor
+switching), `wmctrl` (the current-desktop test behind `code` on Cinnamon), `gsettings` (Cinnamon keybindings), the `code` CLI (VS Code setup),
 `python3` (the git log views).
 
 ## Gotchas

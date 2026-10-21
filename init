@@ -1151,8 +1151,18 @@ check_cinnamon_keybindings() {
 ##  Without it `code` cannot see which desktop VS Code is on and always reuses
 ##  an existing window.  0.3.0 is the floor: that release added kwinscript,
 ##  which the test is built on, and dropped Plasma 5.
+##
+##  Built from crates.io, not taken from the distro: Fedora packages 0.2.x,
+##  which predates kwinscript.  It goes into ~/.local/bin, which is on PATH
+##  ahead of /usr/bin, so it also shadows an old distro copy.
+##
+##  Building needs cargo, a C linker and the libdbus headers (the dbus crate
+##  links the system libdbus).  On Fedora `cargo` pulls in the linker and
+##  `dbus-devel` pulls in pkg-config, so those two packages are the lot.
 ##============================================================================
 KDOTOOL_MIN_VERSION='0.3.0'
+KDOTOOL_ROOT="$HOME/.local"
+KDOTOOL_BUILD_PACKAGES=(cargo dbus-devel)
 
 ##----------------------------------------------------------------------------
 ##  Is this a Plasma machine?
@@ -1166,8 +1176,82 @@ plasma_is_available() {
         command -v plasmashell >/dev/null 2>&1
 }
 
+##----------------------------------------------------------------------------
+##  The version a kdotool binary reports, or nothing if it will not say.
+##----------------------------------------------------------------------------
+kdotool_version() {
+    "$1" --version 2>/dev/null | grep -oE '[0-9]+(\.[0-9]+)+' | head -n 1
+}
+
+kdotool_new_enough() {
+    [[ -n $1 ]] &&
+        [[ $(printf '%s\n' "$KDOTOOL_MIN_VERSION" "$1" | sort -V | head -n 1) == "$KDOTOOL_MIN_VERSION" ]]
+}
+
+kdotool_build_deps_present() {
+    command -v cargo >/dev/null 2>&1 &&
+        command -v cc >/dev/null 2>&1 &&
+        pkg-config --exists dbus-1 >/dev/null 2>&1
+}
+
+##----------------------------------------------------------------------------
+##  Get the build dependencies in place.  dnf only: the Plasma box is Fedora,
+##  and guessing at another distro's package names is worse than saying what
+##  is missing.  dnf keeps its own [y/N] so the packages are shown first.
+##----------------------------------------------------------------------------
+kdotool_install_build_deps() {
+    kdotool_build_deps_present && return 0
+
+    if ! command -v dnf >/dev/null 2>&1 || ! command -v sudo >/dev/null 2>&1; then
+        complain error "kdotool cannot be built: it needs cargo, a C compiler and the libdbus"
+        cont "headers, and without dnf and sudo init cannot install them."
+        cont "Install them and re-run init."
+        return 1
+    fi
+
+    info "Installing kdotool's build dependencies (needs your sudo password):"
+    sudo dnf install "${KDOTOOL_BUILD_PACKAGES[@]}"
+    hash -r
+
+    kdotool_build_deps_present && return 0
+
+    complain error "kdotool's build dependencies are still missing."
+    cont "Install them by hand and re-run init:"
+    cont "    sudo dnf install ${KDOTOOL_BUILD_PACKAGES[*]}"
+    return 1
+}
+
+##----------------------------------------------------------------------------
+##  Build and install kdotool.  --force so it also replaces a copy cargo did
+##  not put there; --locked so it builds with the dependency versions
+##  kdotool was released with.  cargo's output is kept out of the way unless
+##  the build fails, when its tail is the part that says why.
+##----------------------------------------------------------------------------
+kdotool_build() {
+    local log line
+
+    log=$(mktemp -t kdotool-build.XXXXXX) || log=/dev/null
+
+    info "Building kdotool from crates.io into $(tildify "$KDOTOOL_ROOT/bin") -- this takes a minute or two..."
+    if cargo install --locked --force --root "$KDOTOOL_ROOT" kdotool >"$log" 2>&1; then
+        [[ $log == /dev/null ]] || rm -f -- "$log"
+        hash -r
+        return 0
+    fi
+
+    complain error "cargo could not build kdotool."
+    if [[ $log != /dev/null ]]; then
+        cont "The end of its output:"
+        while IFS= read -r line; do
+            cont "    $line"
+        done < <(tail -n 15 -- "$log")
+        cont "All of it is in $log"
+    fi
+    return 1
+}
+
 check_plasma_kdotool() {
-    local version
+    local found version built="$KDOTOOL_ROOT/bin/kdotool"
 
     ##------------------------------------------------------------------------
     ##  Not Plasma: nothing needs kdotool, so say nothing -- same reasoning as
@@ -1175,32 +1259,46 @@ check_plasma_kdotool() {
     ##------------------------------------------------------------------------
     plasma_is_available || return 0
 
+    found=$(command -v kdotool 2>/dev/null)
+    if [[ -n $found ]]; then
+        version=$(kdotool_version "$found")
+        if kdotool_new_enough "$version"; then
+            green "kdotool $version installed"
+            return 0
+        fi
+        yellow "WARNING: kdotool ${version:-of unknown version} at $(tildify "$found") is older than $KDOTOOL_MIN_VERSION; upgrading it."
+    else
+        yellow "WARNING: kdotool is not installed; installing it."
+    fi
+
+    kdotool_install_build_deps || return 1
+    kdotool_build || return 1
+
     ##------------------------------------------------------------------------
-    ##  Yellow, not red: nothing is broken, `code` just loses its
-    ##  new-window-per-desktop behavior, and installing it is not init's call.
+    ##  Judge by what PATH finds, not by what cargo built: that is what
+    ##  .aliases will run.  An error either way -- `code` depends on it here.
     ##------------------------------------------------------------------------
-    if ! command -v kdotool >/dev/null 2>&1; then
-        complain warn "kdotool is not installed, so \`code\` cannot tell which desktop"
-        cont "VS Code is on and will always reuse an existing window."
-        cont "Install $KDOTOOL_MIN_VERSION or later: cargo install kdotool"
-        return 1
+    found=$(command -v kdotool 2>/dev/null)
+    version=
+    [[ -n $found ]] && version=$(kdotool_version "$found")
+
+    if kdotool_new_enough "$version"; then
+        green "kdotool $version installed"
+        return 0
     fi
 
-    version=$(kdotool --version 2>/dev/null | grep -oE '[0-9]+(\.[0-9]+)+' | head -n 1)
-
-    if [[ -z $version ]]; then
-        complain warn "could not read kdotool's version; \`code\` needs $KDOTOOL_MIN_VERSION or later."
-        return 1
+    if [[ -z $found ]]; then
+        complain error "kdotool was built into $(tildify "$built"), but that is not on PATH."
+        cont "Add $(tildify "$KDOTOOL_ROOT/bin") to PATH and re-run init."
+    elif [[ $found -ef $built ]]; then
+        complain error "kdotool was built, but $(tildify "$built") reports version '${version:-none}',"
+        cont "not $KDOTOOL_MIN_VERSION or later."
+    else
+        complain error "kdotool was built into $(tildify "$built"), but PATH finds"
+        cont "kdotool ${version:-of unknown version} at $(tildify "$found") first."
+        cont "Put $(tildify "$KDOTOOL_ROOT/bin") ahead of $(tildify "$(dirname "$found")") on PATH."
     fi
-
-    if [[ $(printf '%s\n' "$KDOTOOL_MIN_VERSION" "$version" | sort -V | head -n 1) != "$KDOTOOL_MIN_VERSION" ]]; then
-        complain warn "kdotool $version is too old; \`code\` needs $KDOTOOL_MIN_VERSION or later for kwinscript."
-        cont "Upgrade: cargo install kdotool"
-        return 1
-    fi
-
-    green "kdotool $version installed"
-    return 0
+    return 1
 }
 
 
@@ -1230,12 +1328,14 @@ check_bashrc_hook
 check_vscode_setup
 check_bin
 check_cinnamon_keybindings
-check_plasma_kdotool
 
 ##----------------------------------------------------------------------------
-##  Groups last: they are the only checks that need a password, so everything
-##  that can be done without one is already done and reported by this point.
+##  kdotool and groups last: they are the only checks that can need a
+##  password, so everything that can be done without one is already done and
+##  reported by this point.
 ##----------------------------------------------------------------------------
+check_plasma_kdotool
+
 for _group in "${REQUIRED_GROUPS[@]}"; do
     check_group "$_group"
 done
