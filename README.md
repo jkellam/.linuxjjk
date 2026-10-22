@@ -30,7 +30,7 @@ always a screen of green.
 | 4 | `~/.bashrc` hook | Gets `bashrc_jjk` sourced by every new interactive shell — a drop-in under `~/.bashrc.d` where the distro loops over that directory, otherwise a marker-delimited block appended to `~/.bashrc`. |
 | 5 | VS Code setup | Installs/verifies the Brief–SlickEdit parity setup in `vscode-setup/` (settings, keybindings, fonts, helper extension). |
 | 6 | `bin/` | Restores the execute bit, which a round trip through a vfat USB stick silently drops. |
-| 7 | Cinnamon shortcuts | Installs the monitor-input keybinding. Says so and moves on where Cinnamon is not running. |
+| 7 | Desktop shortcut | Installs the monitor-input keybinding under Cinnamon or Plasma 6. Says so and moves on anywhere else. |
 | 8 | `kdotool` | On Plasma, installs or upgrades `kdotool` to 0.3.0+ for the current-desktop test behind `code`, building it from crates.io into `~/.local/bin`. Missing build dependencies (`cargo`, `dbus-devel`) are installed with `sudo dnf`. Fails the run if a new enough `kdotool` is still not on `PATH` at the end. Silent elsewhere. |
 | 9 | Groups | Offers to add you to `dialout` (serial/USB-serial) and `i2c` (`ddcutil`). |
 
@@ -112,8 +112,10 @@ The `work` / `home` functions drive a DELL U4025QW over DDC/CI with `ddcutil`, w
 `i2c` group (check 9). `bin/go_home_helper.sh` is the same thing reachable from a desktop
 keybinding: it sources `bashrc_jjk` itself, because a keybinding runs a non-interactive shell where
 `~/.bashrc` returns before it ever reaches the hook. `init` binds it to
-<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>NumPad&nbsp;7</kbd> under Cinnamon, registering both `KP_7` and
-`KP_Home` so NumLock does not matter.
+<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>NumPad&nbsp;7</kbd> under Cinnamon and Plasma, registering both
+the 7 and the Home form of the key so NumLock does not matter. On Plasma it is an ordinary command
+shortcut (`~/.local/share/applications/net.local.go_home_helper.sh.desktop`), so it shows up in, and
+can be changed from, System Settings → Keyboard → Shortcuts.
 
 ## VS Code
 
@@ -134,8 +136,9 @@ notices when the shipped payload moves on. See `vscode-setup/setting-up-vscode.m
 
 `bash` and `git` are the only hard ones, plus `kdotool` on Plasma 6, which `init` installs itself
 (check 8). Everything else is optional and skipped silently when absent: `ddcutil` (monitor
-switching), `wmctrl` (the current-desktop test behind `code` on Cinnamon), `gsettings` (Cinnamon keybindings), the `code` CLI (VS Code setup),
-`python3` (the git log views).
+switching), `wmctrl` (the current-desktop test behind `code` on Cinnamon), `gsettings` / `gdbus`
+(the keybinding on Cinnamon / Plasma), the `code` CLI (VS Code setup), `python3` (the git log
+views).
 
 ## Gotchas
 

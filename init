@@ -899,18 +899,25 @@ check_bin() {
 
 
 ##============================================================================
-##  The Cinnamon shortcut that switches the monitor to DisplayPort.
+##  The desktop shortcut that switches the monitor to DisplayPort.
 ##
 ##  bin/go_home_helper.sh travels with this directory, but the key that runs it
-##  lives in dconf, which does not.  Without this, a fresh machine ends up with
-##  the script and no way to fire it.
+##  lives in the desktop's own settings, which do not.  Without this, a fresh
+##  machine ends up with the script and no way to fire it.
 ##
-##  Both accelerators go on ONE shortcut so that NumLock does not matter: X
-##  delivers KP_7 with NumLock on and KP_Home with it off.  <Primary> is how
-##  Cinnamon spells Ctrl.
+##  Cinnamon and Plasma each get it their own way, below.  On both, two keys go
+##  on the ONE shortcut so that NumLock does not matter: keypad 7 arrives as 7
+##  with NumLock on and as Home with it off.
 ##============================================================================
-CINNAMON_SHORTCUT_NAME='Monitor to DisplayPort (home)'
-CINNAMON_SHORTCUT_SCRIPT='bin/go_home_helper.sh'
+SHORTCUT_NAME='Monitor to DisplayPort (home)'
+SHORTCUT_SCRIPT='bin/go_home_helper.sh'
+
+
+##============================================================================
+##  The shortcut under Cinnamon, which keeps it in dconf.
+##
+##  <Primary> is how Cinnamon spells Ctrl.
+##============================================================================
 CINNAMON_SHORTCUT_KEYS=('<Primary><Alt>KP_Home' '<Primary><Alt>KP_7')
 
 CINNAMON_SCHEMA='org.cinnamon.desktop.keybindings'
@@ -1018,7 +1025,7 @@ cinnamon_install_shortcut() {
     local script="$1" slot="$2" schema
     schema=$(cinnamon_custom_schema "$slot")
 
-    gsettings set "$schema" name    "$CINNAMON_SHORTCUT_NAME" 2>/dev/null || return 1
+    gsettings set "$schema" name    "$SHORTCUT_NAME"          2>/dev/null || return 1
     gsettings set "$schema" command "$script"                 2>/dev/null || return 1
     gsettings set "$schema" binding \
               "$(cinnamon_gvariant_array "${CINNAMON_SHORTCUT_KEYS[@]}")" 2>/dev/null || return 1
@@ -1050,38 +1057,8 @@ cinnamon_free_slot() {
 }
 
 check_cinnamon_keybindings() {
-    local script="$SCRIPT_DIR/$CINNAMON_SHORTCUT_SCRIPT"
-    local shown keys slot schema
-    shown=$(tildify "$script")
+    local script="$1" shown="$2" keys slot schema
     keys="${CINNAMON_SHORTCUT_KEYS[*]}"
-
-    ##------------------------------------------------------------------------
-    ##  Not Cinnamon.  Yellow, not red: nothing is broken and nothing here can
-    ##  be fixed -- the same call check_bin makes for a stick that cannot hold
-    ##  the execute bit.
-    ##------------------------------------------------------------------------
-    if ! cinnamon_is_available; then
-        complain warn "not running Cinnamon (XDG_CURRENT_DESKTOP=${XDG_CURRENT_DESKTOP:-none}), so the"
-        cont "monitor-input keybinding cannot be installed."
-        cont "$shown still works when run by hand."
-        return 1
-    fi
-
-    if [[ ! -f $script ]]; then
-        complain error "$shown is missing, so there is nothing for a keybinding to run."
-        return 1
-    fi
-
-    ##------------------------------------------------------------------------
-    ##  A shortcut records an absolute path, so one pointing into a copy
-    ##  outside $HOME dies the moment that copy goes away.
-    ##------------------------------------------------------------------------
-    if [[ $script != "$HOME"/* ]]; then
-        complain warn "this copy is outside \$HOME, so a shortcut pointing at $script"
-        cont "would break as soon as it is unmounted."
-        cont "Copy back to \$HOME and run that copy's init."
-        return 1
-    fi
 
     ##------------------------------------------------------------------------
     ##  Nothing installed yet.  Write it, then prove it by reading it back --
@@ -1146,6 +1123,305 @@ check_cinnamon_keybindings() {
 
 
 ##============================================================================
+##  The shortcut under Plasma 6.
+##
+##  Made the way System Settings' "Add Command" makes one, so it shows up there
+##  and can be edited there: a net.local.*.desktop file in the applications
+##  directory, which kglobalaccel loads as a component whose one action,
+##  _launch, runs the Exec line.  The keys go to kglobalaccel over D-Bus and it
+##  writes kglobalshortcutsrc itself.  Writing that file directly does not
+##  work: a running kglobalaccel overwrites it on its next save.
+##
+##  The keys are Qt key codes with the modifiers ORed in, which is how
+##  kglobalaccel's D-Bus interface carries them.  Num is Qt's keypad modifier.
+##============================================================================
+PLASMA_SHORTCUT_KEYS=(738197559 754974736)
+declare -A PLASMA_KEY_NAMES=(
+    [738197559]='Ctrl+Alt+Num+7'        # Ctrl|Alt|Keypad (0x2C000000) | Key_7    (0x37)
+    [754974736]='Ctrl+Alt+Num+Home'     # Ctrl|Alt|Keypad (0x2C000000) | Key_Home (0x01000010)
+)
+PLASMA_APPLICATIONS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+PLASMA_DESKTOP_FILE="net.local.${SHORTCUT_SCRIPT##*/}.desktop"
+
+##----------------------------------------------------------------------------
+##  One kglobalaccel D-Bus call; the reply, in GVariant text, on stdout.
+##----------------------------------------------------------------------------
+plasma_kga() {
+    gdbus call --session -d org.kde.kglobalaccel -o /kglobalaccel \
+          -m "org.kde.KGlobalAccel.$1" "${@:2}" 2>/dev/null
+}
+
+##----------------------------------------------------------------------------
+##  Can a Plasma shortcut be installed from here?  plasma_is_available says
+##  this is a Plasma machine; this says its session is reachable, which it is
+##  not from a TTY with no session bus.
+##----------------------------------------------------------------------------
+plasma_kglobalaccel_available() {
+    command -v gdbus >/dev/null 2>&1 &&
+        gdbus introspect --session -d org.kde.kglobalaccel -o /kglobalaccel >/dev/null 2>&1
+}
+
+##----------------------------------------------------------------------------
+##  The names of some key codes, space-separated, for messages.
+##----------------------------------------------------------------------------
+plasma_key_names() {
+    local out='' key
+    for key in "$@"; do
+        out+="${out:+ }${PLASMA_KEY_NAMES[$key]:-$key}"
+    done
+    printf '%s' "$out"
+}
+
+##----------------------------------------------------------------------------
+##  Which net.local.*.desktop runs this command, if any.
+##
+##  The command is the identity, as under Cinnamon: one made by hand in System
+##  Settings gets adopted rather than duplicated, whatever it was named.
+##----------------------------------------------------------------------------
+plasma_desktop_for_command() {
+    local want="$1" file
+    for file in "$PLASMA_APPLICATIONS"/net.local.*.desktop; do
+        [[ -f $file ]] || continue
+        if grep -qxF -- "Exec=$want" "$file"; then
+            printf '%s\n' "${file##*/}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+##----------------------------------------------------------------------------
+##  The as literal that names the shortcut's action to kglobalaccel:
+##  component unique, action unique, component friendly, action friendly.
+##----------------------------------------------------------------------------
+plasma_action_id() {
+    printf "['%s', '_launch', '%s', '%s']" "$1" "$SHORTCUT_NAME" "$SHORTCUT_NAME"
+}
+
+##----------------------------------------------------------------------------
+##  The keys the shortcut carries now, one code per line.  kglobalaccel
+##  replies ([([738197559, 0, 0, 0],), ...],) -- a key sequence of up to four
+##  chords per entry, and these are all single chords, so the first is the key.
+##  A shortcut with no keys yet reports one empty sequence, 0, which is not a
+##  key and must not be handed back.
+##----------------------------------------------------------------------------
+plasma_current_keys() {
+    plasma_kga shortcutKeys "$(plasma_action_id "$1")" |
+        grep -oE '\(\[[0-9]+' | tr -d '([' | grep -vx 0
+}
+
+##----------------------------------------------------------------------------
+##  Which of the wanted keys the shortcut is not carrying, one per line.
+##----------------------------------------------------------------------------
+plasma_missing_keys() {
+    local current key
+    current=$(plasma_current_keys "$1")
+    for key in "${PLASMA_SHORTCUT_KEYS[@]}"; do
+        grep -qx -- "$key" <<< "$current" || printf '%s\n' "$key"
+    done
+}
+
+##----------------------------------------------------------------------------
+##  Write the desktop file kglobalaccel builds the component from.  Same keys
+##  as System Settings writes.  kbuildsycoca6 so that kglobalaccel, which
+##  looks it up through KService, can find it straight away.
+##----------------------------------------------------------------------------
+plasma_install_desktop_file() {
+    local script="$1" file="$PLASMA_APPLICATIONS/$PLASMA_DESKTOP_FILE"
+
+    mkdir -p -- "$PLASMA_APPLICATIONS" 2>/dev/null || return 1
+    printf '%s\n' \
+           '[Desktop Entry]' \
+           'Type=Application' \
+           "Name=$SHORTCUT_NAME" \
+           "Exec=$script" \
+           'NoDisplay=true' \
+           'StartupNotify=false' \
+           'X-KDE-GlobalAccel-CommandShortcut=true' > "$file" 2>/dev/null || return 1
+
+    command -v kbuildsycoca6 >/dev/null 2>&1 && kbuildsycoca6 >/dev/null 2>&1
+    return 0
+}
+
+##----------------------------------------------------------------------------
+##  Get kglobalaccel to load the component from its desktop file, the way
+##  System Settings does: doRegister an action with an EMPTY name, then drop
+##  it.  Registering _launch itself would be wrong -- loading the desktop file
+##  creates a working _launch, and addAction then replaces it with a plain
+##  one that is never "present", so the keys are bound but launch nothing
+##  (kglobalacceld 6.7, KGlobalAccelDPrivate::addAction).
+##----------------------------------------------------------------------------
+plasma_load_component() {
+    local component="$1"
+    plasma_kga getComponent "$component" >/dev/null && return 0
+
+    plasma_kga doRegister "['$component', '', '$SHORTCUT_NAME', '']" >/dev/null || return 1
+    plasma_kga unregister "$component" '' >/dev/null
+    plasma_kga getComponent "$component" >/dev/null
+}
+
+##----------------------------------------------------------------------------
+##  Will a key press actually run it?  A component is active when one of its
+##  shortcuts is present, which for a desktop-file component means _launch
+##  came from the file.  Bound keys alone do not prove that.
+##----------------------------------------------------------------------------
+plasma_component_active() {
+    local path
+    path=$(plasma_kga getComponent "$1" | grep -oE "/component/[^']+") || return 1
+    [[ $(gdbus call --session -d org.kde.kglobalaccel -o "$path" \
+               -m org.kde.kglobalaccel.Component.isActive 2>/dev/null) == '(true,)' ]]
+}
+
+##----------------------------------------------------------------------------
+##  Give the shortcut exactly these keys.  The component must be loaded
+##  first: kglobalaccel ignores keys for an action it does not have.
+##----------------------------------------------------------------------------
+plasma_set_keys() {
+    local id list='' key
+    id=$(plasma_action_id "$1")
+    shift
+    for key in "$@"; do
+        list+="${list:+, }([$key, 0, 0, 0],)"
+    done
+
+    plasma_kga setForeignShortcutKeys "$id" "[$list]" >/dev/null
+}
+
+check_plasma_keybindings() {
+    local script="$1" shown="$2" component line created=0
+    local file="$PLASMA_APPLICATIONS/$PLASMA_DESKTOP_FILE"
+    local keys
+    keys=$(plasma_key_names "${PLASMA_SHORTCUT_KEYS[@]}")
+
+    ##------------------------------------------------------------------------
+    ##  Plasma, but not reachable -- run from a TTY or over ssh.  Yellow: the
+    ##  same nothing-can-be-done-from-here call as a machine without Cinnamon.
+    ##------------------------------------------------------------------------
+    if ! plasma_kglobalaccel_available; then
+        complain warn "Plasma's shortcut service is not reachable from this session, so the"
+        cont "monitor-input keybinding cannot be installed."
+        cont "Re-run init from a terminal inside Plasma."
+        return 1
+    fi
+
+    if ! component=$(plasma_desktop_for_command "$script"); then
+        ##--------------------------------------------------------------------
+        ##  The name is taken by something running a different command --
+        ##  likely another copy of this directory.  Not init's file to touch.
+        ##--------------------------------------------------------------------
+        if [[ -e $file ]]; then
+            complain error "$(tildify "$file") exists but does not run $shown."
+            cont "init will not overwrite it.  Move it aside and re-run init."
+            return 1
+        fi
+
+        if ! plasma_install_desktop_file "$script"; then
+            complain error "could not write $(tildify "$file")."
+            return 1
+        fi
+        component=$PLASMA_DESKTOP_FILE
+        created=1
+    fi
+
+    if ! plasma_load_component "$component"; then
+        complain error "Plasma's shortcut service could not load $component."
+        cont "Set the shortcut by hand in System Settings -> Keyboard -> Shortcuts."
+        return 1
+    fi
+
+    ##------------------------------------------------------------------------
+    ##  Loaded but inactive: kglobalaccel holds a _launch that did not come
+    ##  from the desktop file, so keys would be bound and launch nothing.  It
+    ##  only rebuilds the component when it starts, and it runs inside KWin.
+    ##------------------------------------------------------------------------
+    if ! plasma_component_active "$component"; then
+        complain error "Plasma has the shortcut $component loaded, but it is inactive,"
+        cont "so its keys would launch nothing.  Log out and back in, then re-run init."
+        return 1
+    fi
+
+    local -a current=() missing=()
+    while read -r line; do current+=("$line"); done < <(plasma_current_keys "$component")
+    while read -r line; do missing+=("$line"); done < <(plasma_missing_keys "$component")
+
+    if (( ${#missing[@]} == 0 )); then
+        green "Plasma shortcut $component is bound: $keys -> $shown"
+        return 0
+    fi
+
+    ##------------------------------------------------------------------------
+    ##  Add only what is missing, keeping what is there, so a key added by hand
+    ##  in System Settings survives.  Then prove it by reading it back.
+    ##------------------------------------------------------------------------
+    plasma_set_keys "$component" ${current[@]+"${current[@]}"} "${missing[@]}"
+
+    local -a still=()
+    while read -r line; do still+=("$line"); done < <(plasma_missing_keys "$component")
+
+    if (( ${#still[@]} == 0 )); then
+        if (( created )); then
+            green "Plasma shortcut installed as $component: $keys -> $shown"
+        else
+            green "Plasma shortcut $component: added $(plasma_key_names "${missing[@]}")"
+        fi
+        return 0
+    fi
+
+    complain error "could not bind $(plasma_key_names "${still[@]}") to the Plasma shortcut for $shown."
+    for line in "${still[@]}"; do
+        if [[ $(plasma_kga globalShortcutAvailable "([$line, 0, 0, 0],)" "$component") == '(false,)' ]]; then
+            cont "$(plasma_key_names "$line") is already used by another shortcut."
+        fi
+    done
+    cont "Set it by hand in System Settings -> Keyboard -> Shortcuts."
+    return 1
+}
+
+
+##============================================================================
+##  Install the shortcut on whichever desktop this is.
+##============================================================================
+check_desktop_keybindings() {
+    local script="$SCRIPT_DIR/$SHORTCUT_SCRIPT" shown desktop
+    shown=$(tildify "$script")
+
+    ##------------------------------------------------------------------------
+    ##  Neither desktop.  Yellow, not red: nothing is broken and nothing here
+    ##  can be fixed -- the same call check_bin makes for a stick that cannot
+    ##  hold the execute bit.
+    ##------------------------------------------------------------------------
+    if cinnamon_is_available; then
+        desktop=cinnamon
+    elif plasma_is_available; then
+        desktop=plasma
+    else
+        complain warn "not running Cinnamon or Plasma (XDG_CURRENT_DESKTOP=${XDG_CURRENT_DESKTOP:-none}),"
+        cont "so the monitor-input keybinding cannot be installed."
+        cont "$shown still works when run by hand."
+        return 1
+    fi
+
+    if [[ ! -f $script ]]; then
+        complain error "$shown is missing, so there is nothing for a keybinding to run."
+        return 1
+    fi
+
+    ##------------------------------------------------------------------------
+    ##  A shortcut records an absolute path, so one pointing into a copy
+    ##  outside $HOME dies the moment that copy goes away.
+    ##------------------------------------------------------------------------
+    if [[ $script != "$HOME"/* ]]; then
+        complain warn "this copy is outside \$HOME, so a shortcut pointing at $script"
+        cont "would break as soon as it is unmounted."
+        cont "Copy back to \$HOME and run that copy's init."
+        return 1
+    fi
+
+    "check_${desktop}_keybindings" "$script" "$shown"
+}
+
+
+##============================================================================
 ##  kdotool, which the Plasma half of is_on_current_desktop in .aliases needs.
 ##
 ##  Without it `code` cannot see which desktop VS Code is on and always reuses
@@ -1172,7 +1448,9 @@ KDOTOOL_BUILD_PACKAGES=(cargo dbus-devel)
 ##  over ssh, even on the Plasma box.
 ##----------------------------------------------------------------------------
 plasma_is_available() {
-    [[ ${XDG_CURRENT_DESKTOP,,} == *plasma* || ${XDG_CURRENT_DESKTOP,,} == *kde* ]] ||
+    ##  Unset, not just empty, from a TTY -- and set -u is on.
+    local desktop=${XDG_CURRENT_DESKTOP:-}
+    [[ ${desktop,,} == *plasma* || ${desktop,,} == *kde* ]] ||
         command -v plasmashell >/dev/null 2>&1
 }
 
@@ -1327,7 +1605,7 @@ check_portable_symlink "$HOME/.aliases"   "$SCRIPT_DIR/.aliases"   warn
 check_bashrc_hook
 check_vscode_setup
 check_bin
-check_cinnamon_keybindings
+check_desktop_keybindings
 
 ##----------------------------------------------------------------------------
 ##  kdotool and groups last: they are the only checks that can need a
