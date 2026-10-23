@@ -6,7 +6,9 @@ whole state of the work — read it and carry on. It is the companion to
 work in its own detail; this file covers everything else and how the two fit
 together.
 
-Written 2026-08-25.
+Written 2026-08-25. Updated 2026-10-23 for the Plasma box (`banshee`, Fedora 44,
+Plasma 6.7): checks 7 and 8, the monitor-input toggle, and the traps they
+turned up.
 
 ## The goal
 
@@ -83,7 +85,8 @@ state of his machine back to him — he knows.
 │   ├── git-trunk             `git trunk`
 │   ├── git-tree              `git tree`
 │   ├── git-fsl               `git fsl`
-│   └── git-sl                `git sl`
+│   ├── git-sl                `git sl`
+│   └── go_home_helper.sh     toggles the monitor's input; run by the check 7 shortcut
 ├── vscode-setup/             VS Code Brief/SlickEdit parity setup
 │   └── setting-up-vscode.md  its own continuation doc — read separately
 └── setting-up-linuxjjk.md    this file
@@ -302,12 +305,84 @@ trusting the exit status would report a fix that did not happen. Every chmod is
 re-tested with `-x` instead, which is also what lets the vfat case be reported
 as the harmless thing it is rather than as a failure.
 
-### 7. `check_group` — `dialout` and `i2c`
+### 7. `check_desktop_keybindings` — the monitor-input shortcut
+
+Binds <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>NumPad 7</kbd> to
+`bin/go_home_helper.sh`, which toggles the monitor's input (see "Monitor input"
+below). Keypad 7 arrives as 7 with NumLock on and as Home with it off, so both
+go on the one shortcut.
+
+A dispatcher picks the desktop — `cinnamon_is_available` (the gsettings
+schemas) first, then `plasma_is_available` (`$XDG_CURRENT_DESKTOP` or a
+`plasmashell` on PATH) — and runs the shared pre-checks before handing over:
+
+| state | result |
+|---|---|
+| neither Cinnamon nor Plasma | yellow, helper still works by hand |
+| helper script missing | red |
+| this copy is outside `$HOME` | yellow — a shortcut records an absolute path |
+| installed / already bound / missing key added | green |
+| a key added by hand in the desktop's settings | kept — only missing keys are added |
+
+**Cinnamon** keeps it in dconf: `org.cinnamon.desktop.keybindings` custom
+slots. The command is the identity, not the slot name (the settings panel hands
+slots out first-free), and `custom-list` is written last so a half-written
+shortcut never goes live.
+
+**Plasma 6** does it the way System Settings' "Add Command" does, so the result
+shows up there and can be edited there:
+
+1. `~/.local/share/applications/net.local.go_home_helper.sh.desktop` with
+   `Type=Application`, `Name`, `Exec`, `NoDisplay=true`, `StartupNotify=false`,
+   `X-KDE-GlobalAccel-CommandShortcut=true`; then `kbuildsycoca6`.
+2. Load it into kglobalaccel (`gdbus`, `org.kde.kglobalaccel` `/kglobalaccel`):
+   `doRegister ['<file>', '', name, '']` — **empty action name** — then
+   `unregister <file> ''`. See the trap below for why not `_launch`.
+3. `setForeignShortcutKeys ['<file>', '_launch', …] [([738197559,0,0,0],), ([754974736,0,0,0],)]`
+   — Qt key codes with modifiers ORed in: Ctrl+Alt+Num+7 and Ctrl+Alt+Num+Home.
+   kglobalaccel writes `[services][…] _launch=` in `kglobalshortcutsrc` itself.
+4. Read back with `shortcutKeys` **and** check the component's `isActive`.
+   Bound keys alone do not prove a key press will launch anything.
+
+Extra Plasma states: kglobalaccel unreachable (TTY/ssh, no session bus) is
+yellow; the desktop file name taken by a different `Exec` is red and the file
+is left alone; a loaded-but-inactive component is red with "log out and back
+in" (kglobalaccel runs inside KWin and only rebuilds components at startup).
+
+Never write `kglobalshortcutsrc` directly: a running kglobalaccel overwrites it
+on its next save.
+
+### 8. `check_plasma_kdotool` — `kdotool` 0.3.0+ on Plasma
+
+`is_on_current_desktop` in `.aliases` (behind `code`, which opens a new VS Code
+window only when none is on the current desktop) asks KWin through
+`kdotool kwinscript --inline`. 0.3.0 is the floor: it added `kwinscript` and
+dropped Plasma 5. Silent on anything but Plasma.
+
+| state | result |
+|---|---|
+| 0.3.0+ on PATH | green |
+| missing or older | yellow, then install / upgrade |
+| build deps missing, `dnf` + `sudo` present | `sudo dnf install cargo dbus-devel` (dnf keeps its own `[y/N]`) |
+| build deps missing, no `dnf`/`sudo` | red |
+| build | `cargo install --locked --force --root ~/.local kdotool`, output to a temp log; tail shown on failure |
+| afterwards, PATH finds 0.3.0+ | green |
+| not on PATH / older copy earlier on PATH / bad version | red, naming which |
+
+Judged by what PATH finds, since that is what `.aliases` runs. Built from
+crates.io, not the distro: Fedora packages 0.2.x. `~/.local/bin` is ahead of
+`/usr/bin` on PATH, so it also shadows an old distro copy. On Fedora `cargo`
+pulls in the C linker and `dbus-devel` pulls in `pkg-config`, so those two
+packages are the lot.
+
+### 9. `check_group` — `dialout` and `i2c`
 
 `dialout` for serial/USB-serial devices; `i2c` for `/dev/i2c-*`, which
 `ddcutil` needs for the monitor-input switching in `.aliases`.
 
-Runs **last**, because it's the only check that needs a password.
+Runs **last**, after check 8: those two are the only checks that can need a
+password. (`banshee` has no `i2c` group, so that half is silent there; Fedora's
+udev rules give the session user access to the monitor's `/dev/i2c-*`.)
 
 | state | result |
 |---|---|
@@ -515,9 +590,60 @@ script normally breaks. Verified against glibc's `wcswidth` at widths from 120 d
 to 30 columns: no row ever exceeds the window, no subject or author text is lost,
 and a parenthesized author never splits across rows.
 
+## Monitor input (`.aliases`, `bin/go_home_helper.sh`)
+
+A DELL U4025QW driven over DDC/CI by `ddcutil` (VCP feature `0x60`):
+
+| function | does |
+|---|---|
+| `home` | input → DisplayPort-1 (`0x0f`) |
+| `work` | input → Thunderbolt (`0x19`; ddcutil calls it "Unrecognized value") |
+| `input_source` | current input as ddcutil's hex digits, from `getvcp 60 --brief` (`VCP 60 SNC x0f` → `0f`) |
+| `toggle_input` | `0f` → `work`; anything else → `home`; unreadable → error, no guess |
+
+`go_home_helper.sh` runs `toggle_input` (2026-10-22; it used to always run
+`home`). The name predates the toggle and is kept because installed shortcuts
+point at it — renaming means migrating the shortcut on both desktops. It sources
+`bashrc_jjk` itself (a keybinding's shell is non-interactive, so `~/.bashrc`
+returns early) and uses `notify-send` on failure, since there is no terminal.
+
+The monitor's KVM may move the keyboard along with the picture. Then the press
+that switches back lands on the other machine, which needs the same shortcut —
+it reads `19` and goes to DisplayPort.
+
 ## Traps found the hard way
 
 Each of these cost real debugging time. Don't re-learn them.
+
+### kglobalaccel: `doRegister` on `_launch` kills the shortcut
+
+The first Plasma version loaded the component with
+`doRegister ['<file>', '_launch', …]`. Keys bound, read back fine, and pressing
+them **did nothing**. In kglobalacceld 6.7 (`KGlobalAccelDPrivate::addAction`),
+loading the desktop file creates a working `_launch` marked *present*; then
+`addAction` creates a second, plain `_launch` that replaces it and is never
+present. The component's `isActive` was `false` — every stock component was
+`true`. System Settings avoids this by registering an **empty** action name and
+unregistering it, which is what `init` now does; it also checks `isActive`.
+
+Live repair without a logout: `unregister <file> _launch`. On its next settings
+write (~1 s) kglobalaccel drops a component with no shortcuts left
+(`globalshortcutsregistry.cpp`), and the next load builds it properly.
+Restarting kglobalaccel is not an option — on Plasma 6 Wayland it runs inside
+KWin (`plasma-kglobalaccel.service` is inactive).
+
+### kglobalaccel reports an empty key as `0`
+
+A freshly loaded shortcut with no keys reports `([([0,0,0,0],)],)`. Handing that
+back with the real keys binds an empty sequence (`_launch=\tCtrl+Alt+…` in
+`kglobalshortcutsrc`). `plasma_current_keys` filters out `0`.
+
+### `${XDG_CURRENT_DESKTOP,,}` under `set -u`
+
+From a TTY or over ssh the variable is **unset**, not empty, and `init` runs
+with `set -u` — so `plasma_is_available` aborted the whole run with "unbound
+variable". Copy it with `${XDG_CURRENT_DESKTOP:-}` first. Found only by testing
+with `env -i`.
 
 ### The `bash -ic` hang (the worst one)
 
@@ -617,6 +743,24 @@ Roughly 40 cases have been exercised this way: every `.gitid` state, every
 symlink state, both hook mechanisms plus tampered/duplicate/absent variants,
 all eight group states, all seven VS Code states, and colour/no-colour output.
 
+Added 2026-10-22/23:
+
+- **kdotool (check 8):** stub `cargo` / `dnf` / `sudo` / `kdotool` on a
+  throwaway PATH, about 11 cases — not Plasma, current, missing, old, old copy
+  earlier on PATH, not on PATH, build failure, built-but-wrong-version, no
+  `dnf`, `dnf` not helping, `dnf` helping. Not yet run for real on `banshee`.
+- **Plasma shortcut (check 7):** against the **real** kglobalaccel, since it
+  cannot be faked usefully — fresh install, re-run, a key removed and restored,
+  a key added by hand and kept, then cleaned up. Unreachable bus via a bogus
+  `DBUS_SESSION_BUS_ADDRESS`; name collision via `XDG_DATA_HOME`; neither
+  desktop via `env -i`. Final proof was Jeff pressing the key in both NumLock
+  states and the journal showing `app-net.local.go_home_helper.sh@….service`.
+- **`toggle_input`:** a stand-in `ddcutil` driven by `FAKE_INPUT`; the real
+  `ddcutil` only for the read-only `getvcp`. Never run the real toggle from a
+  tool — it takes Jeff's screen away.
+- **KWin scripts:** `print()` output does not reach the journal here. To see a
+  script's output, have it `callDBus` back to a listener, as kdotool does.
+
 ## Current state of this machine (`jeffklinux`, Linux Mint)
 
 `~/.linuxjjk/init` output as of writing:
@@ -637,9 +781,27 @@ WARNING: banshee is in the 'i2c' group, but this login session started before th
 
 Both remaining warnings clear on a log out / log back in.
 
+## `banshee` (Fedora 44, Plasma 6.7.4, Wayland) — as of 2026-10-23
+
+- The Plasma shortcut is installed, active and confirmed by Jeff in both
+  NumLock states. Its label still reads "Monitor to DisplayPort (home)": `init`
+  only sets the name when it creates the shortcut. Rename in System Settings,
+  or delete it and re-run `init` to get "Toggle monitor input (DisplayPort /
+  Thunderbolt)".
+- **`kdotool` is not installed yet**, so `code` always reuses an existing
+  window. The next full `init` run will want the sudo password for
+  `cargo dbus-devel`, then spend a minute or two building it.
+- A full `init` has not been run on this box since checks 7 and 8 changed —
+  only the individual checks.
+
 ## Open items
 
 **Needs Jeff's decision or action:**
+
+- **The 2026-10 commits on `master` are local only** (`a2b51de` kdotool,
+  `5e49fa3` Plasma shortcut, `9b0952f` input toggle). Ask before pushing.
+- **The USB sticks are stale again** — none of the 2026-10 work is on them.
+  Ask before syncing.
 
 - **Both USB sticks were re-synced 2026-08-26** and verified identical to
   `~/.linuxjjk` (30 files each) — `bin/` gained `jjk_gitlog.py` and the four view
