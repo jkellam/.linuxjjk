@@ -64,7 +64,7 @@ state the run actually leaves behind.
 │   ├── git-tidy-branches       find/delete local branches already merged (squash-merge aware)
 │   ├── git-meld-wrapper.sh     git difftool --dir-diff wrapper that keeps copy-back working
 │   ├── mouse-buttons           print Solaar's name for each button on a Logitech mouse
-│   └── go_home_helper.sh       switch the monitor to DisplayPort from a desktop keybinding
+│   └── go_home_helper.sh       toggle the monitor's input from a desktop keybinding
 ├── vscode-setup/               VS Code Brief/SlickEdit parity setup (own installer + doc)
 ├── setting-up-linuxjjk.md      the deep doc: every check, every trap, in detail
 └── README.md                   this file
@@ -79,7 +79,7 @@ state the run actually leaves behind.
 
 | | |
 |---|---|
-| `work` / `home` | switch the monitor between inputs over DDC/CI (`ddcutil`) |
+| `work` / `home` / `toggle_input` | switch the monitor between inputs over DDC/CI (`ddcutil`) |
 | `code` / `vs` / `start` | launch VS Code, SlickEdit, or a file manager detached from the terminal — `code` opens a new window only when none is on the current desktop |
 | `cgrep` `hgrep` `cppgrep` `hppgrep` `pygrep` `agrep` | recursive grep scoped to one family of source files |
 | `ffind` | `find . -type f -name …`, quietly |
@@ -109,9 +109,11 @@ consistent and fit on one screen.
 ## Monitor input switching
 
 The `work` / `home` functions drive a DELL U4025QW over DDC/CI with `ddcutil`, which needs the
-`i2c` group (check 9). `bin/go_home_helper.sh` is the same thing reachable from a desktop
-keybinding: it sources `bashrc_jjk` itself, because a keybinding runs a non-interactive shell where
-`~/.bashrc` returns before it ever reaches the hook. `init` binds it to
+`i2c` group (check 9), switching it to Thunderbolt / DisplayPort. `toggle_input` reads the current
+input and flips it: DisplayPort goes to Thunderbolt, anything else to DisplayPort.
+`bin/go_home_helper.sh` runs `toggle_input` from a desktop keybinding: it sources `bashrc_jjk`
+itself, because a keybinding runs a non-interactive shell where `~/.bashrc` returns before it ever
+reaches the hook. `init` binds it to
 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>NumPad&nbsp;7</kbd> under Cinnamon and Plasma, registering both
 the 7 and the Home form of the key so NumLock does not matter. On Plasma it is an ordinary command
 shortcut (`~/.local/share/applications/net.local.go_home_helper.sh.desktop`), so it shows up in, and

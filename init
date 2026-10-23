@@ -899,7 +899,8 @@ check_bin() {
 
 
 ##============================================================================
-##  The desktop shortcut that switches the monitor to DisplayPort.
+##  The desktop shortcut that toggles the monitor between DisplayPort and
+##  Thunderbolt.
 ##
 ##  bin/go_home_helper.sh travels with this directory, but the key that runs it
 ##  lives in the desktop's own settings, which do not.  Without this, a fresh
@@ -909,7 +910,7 @@ check_bin() {
 ##  on the ONE shortcut so that NumLock does not matter: keypad 7 arrives as 7
 ##  with NumLock on and as Home with it off.
 ##============================================================================
-SHORTCUT_NAME='Monitor to DisplayPort (home)'
+SHORTCUT_NAME='Toggle monitor input (DisplayPort / Thunderbolt)'
 SHORTCUT_SCRIPT='bin/go_home_helper.sh'
 
 

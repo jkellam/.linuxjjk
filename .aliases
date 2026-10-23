@@ -282,6 +282,33 @@ home() {
 }
 
 
+input_source() {
+    # The monitor's current input, as the hex digits ddcutil reports: 0f, 19, ...
+    # --brief prints "VCP 60 SNC x0f".
+    local target_model="DELL U4025QW"
+    ddcutil --model "$target_model" getvcp 60 --brief 2>/dev/null |
+        awk '$1 == "VCP" && $2 == "60" { sub(/^x/, "", $4); print $4 }'
+}
+
+
+toggle_input() {
+    # DisplayPort (home) goes to Thunderbolt (work); anything else comes back to
+    # DisplayPort.
+    local current
+    current=$(input_source)
+    if [ -z "$current" ]; then
+        echo -e "\033[31mCould not read the DELL U4025QW's input\033[0m" >&2
+        return 1
+    fi
+
+    if [ "$current" = 0f ]; then
+        work
+    else
+        home
+    fi
+}
+
+
 start() {
     local viewer
     for candidate in dolphin nemo nautilus; do
