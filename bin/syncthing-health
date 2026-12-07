@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+# syncthing-health -- ask the local Syncthing whether it is healthy, and put
+# up a critical desktop notification when it isn't.
+#
+# usage: syncthing-health [--login] [--dry-run] [--test]
+#
+#   (no args)  check; notify on a new problem, a reminder every REMIND_HOURS
+#              while it lasts, and once when it clears
+#   --login    same, but always notify if there is a problem (run at login)
+#   --dry-run  print the findings, notify nothing, touch no state
+#   --test     show a sample problem notification and exit
+#
+# Run by ~/.config/systemd/user/syncthing-health.timer (at login, then every
+# 10 minutes). Written 2026-10-25 after ~/Documents/.stfolder vanished and the
+# folder sat in "folder marker missing" for a month: the only signs were in
+# the journal and this machine's own GUI, and the server's GUI still called
+# this machine "Up to Date".
+
+import json
+import os
+import shutil
+import ssl
+import subprocess
+import sys
+import time
+import urllib.request
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+
+CONFIG = os.path.expanduser("~/.local/state/syncthing/config.xml")
+STATE = os.path.expanduser("~/.local/state/syncthing-health/last.json")
+REMIND_HOURS = 4
+DEVICE_SILENT_HOURS = 6     # a peer not seen for this long is a problem
+ICON = "syncthing"
+
+
+def load_config():
+    root = ET.parse(CONFIG).getroot()
+    gui = root.find("gui")
+    addr = gui.findtext("address")
+    scheme = "https" if gui.get("tls") == "true" else "http"
+    names = {d.get("id"): d.get("name") for d in root.findall("device")}
+    return f"{scheme}://{addr}", gui.findtext("apikey"), names
+
+
+def api(base, key, path):
+    # The GUI's certificate is self-signed and we only ever talk to localhost.
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    req = urllib.request.Request(base + "/rest/" + path, headers={"X-API-Key": key})
+    with urllib.request.urlopen(req, timeout=15, context=ctx) as r:
+        return json.load(r)
+
+
+def find_problems():
+    """Return (gui_url, [problem strings]). Empty list means healthy."""
+    try:
+        base, key, names = load_config()
+    except Exception as e:
+        return None, [f"Can't read the Syncthing config ({CONFIG}): {e}"]
+    try:
+        status = api(base, key, "system/status")
+    except Exception as e:
+        return base, [f"Syncthing isn't answering at {base}: {e}"]
+
+    problems = []
+    my_id = status["myID"]
+
+    for f in api(base, key, "config/folders"):
+        label = f.get("label") or f["id"]
+        if f.get("paused"):
+            problems.append(f'Folder "{label}" is paused.')
+            continue
+        st = api(base, key, f"db/status?folder={f['id']}")
+        if st.get("state") == "error" or st.get("error"):
+            problems.append(f'Folder "{label}" has STOPPED syncing: {st.get("error") or "error state"}')
+        if st.get("pullErrors"):
+            errs = api(base, key, f"folder/errors?folder={f['id']}").get("errors") or []
+            first = "; ".join(f'{e["path"]}: {e["error"]}' for e in errs[:3])
+            problems.append(f'Folder "{label}": {st["pullErrors"]} item(s) failed to sync. {first}')
+
+    conns = api(base, key, "system/connections")["connections"]
+    stats = api(base, key, "stats/device")
+    now = datetime.now(timezone.utc)
+    for dev_id, c in conns.items():
+        if dev_id == my_id or c.get("connected"):
+            continue
+        name = names.get(dev_id) or dev_id[:7]
+        seen = stats.get(dev_id, {}).get("lastSeen", "")
+        try:
+            last = datetime.fromisoformat(seen)
+        except ValueError:
+            last = None
+        if last is None or last.year < 2000:
+            problems.append(f'Device "{name}" has never connected.')
+        elif (now - last).total_seconds() > DEVICE_SILENT_HOURS * 3600:
+            hours = (now - last).total_seconds() / 3600
+            problems.append(f'Device "{name}" not connected for {hours:.0f} hours (last seen {last.astimezone():%Y-%m-%d %H:%M}).')
+
+    for e in api(base, key, "system/error").get("errors") or []:
+        problems.append(f'Syncthing error: {e.get("message")}')
+
+    return base, problems
+
+
+def notify(title, body, critical, url=None):
+    if not shutil.which("notify-send"):
+        return
+    cmd = ["notify-send", "--app-name=Syncthing", f"--icon={ICON}",
+           f"--urgency={'critical' if critical else 'normal'}"]
+    if url:
+        # --wait blocks until the notification is dismissed or the button is
+        # pressed, so run it detached; the unit uses KillMode=process so it
+        # survives this script exiting.
+        cmd += ["--action=open=Open Syncthing", "--wait", title, body]
+        script = 'a=$("$@"); [ "$a" = open ] && exec xdg-open ' + url
+        subprocess.Popen(["sh", "-c", script, "sh", *cmd], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        subprocess.run(cmd + [title, body], check=False)
+
+
+def load_state():
+    try:
+        with open(STATE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(state):
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    with open(STATE, "w") as f:
+        json.dump(state, f)
+
+
+def main():
+    args = set(sys.argv[1:])
+    if "--test" in args:
+        notify("Syncthing problem (TEST)",
+               'Folder "Documents" has STOPPED syncing: folder marker missing\n\nThis is only a test.',
+               True, "https://127.0.0.1:8384")
+        return 0
+
+    url, problems = find_problems()
+    for p in problems:
+        print(p)
+    if not problems:
+        print("Syncthing is healthy.")
+    if "--dry-run" in args:
+        return 1 if problems else 0
+
+    state = load_state()
+    now = time.time()
+    key = sorted(problems)
+    if problems:
+        due = ("--login" in args or key != state.get("problems")
+               or now - state.get("notified", 0) > REMIND_HOURS * 3600)
+        if due:
+            notify("Syncthing problem — files are NOT syncing" if len(problems) == 1
+                   else f"{len(problems)} Syncthing problems — files may NOT be syncing",
+                   "\n".join(problems), True, url)
+            state["notified"] = now
+    elif state.get("problems"):
+        notify("Syncthing is healthy again", "The earlier problem has cleared.", False)
+    state["problems"] = key
+    save_state(state)
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
