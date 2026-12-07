@@ -6,9 +6,11 @@ whole state of the work — read it and carry on. It is the companion to
 work in its own detail; this file covers everything else and how the two fit
 together.
 
-Written 2026-08-25. Updated 2026-10-23 for the Plasma box (`banshee`, Fedora 44,
-Plasma 6.7): checks 7 and 8, the monitor-input toggle, and the traps they
-turned up.
+Written 2026-08-25 on `jeffklinux` (Linux Mint). Updated 2026-10-23 for the
+Plasma box (`banshee`, then Fedora 44, Plasma 6.7): checks 7 and 8, the
+monitor-input toggle, and the traps they turned up. Brought up to date
+2026-12-06: `~/.bashrc_local`, the newer `bin/` scripts, `banshee` state and
+open items. `CLAUDE.md` is the short orientation; this file is the long form.
 
 ## The goal
 
@@ -35,10 +37,10 @@ He *refers* to it as `~/.linuxjjk` when giving instructions, but the code must
 survive a rename or a move. This is tested by copying the whole directory to a
 different name and running against a sandbox `$HOME`.
 
-**2. `init` colour semantics — judged by the state `init` leaves behind, not by
+**2. `init` color semantics — judged by the state `init` leaves behind, not by
 what it found.**
 
-| colour | meaning |
+| color | meaning |
 |---|---|
 | green | checked, already correct |
 | yellow | something is off, but it might be fine / might be deliberate |
@@ -77,7 +79,6 @@ state of his machine back to him — he knows.
 ├── bashrc_jjk               his bash config, sourced by ~/.bashrc
 ├── .aliases                  shell functions, sourced by bashrc_jjk
 ├── .gitconfig                portable git config; ~/.gitconfig symlinks here
-├── .claude/                  (pre-existing, untouched this session)
 ├── bin/                      scripts that land on PATH
 │   ├── git-meld-wrapper.sh
 │   ├── git-tidy-branches
@@ -86,15 +87,23 @@ state of his machine back to him — he knows.
 │   ├── git-tree              `git tree`
 │   ├── git-fsl               `git fsl`
 │   ├── git-sl                `git sl`
-│   └── go_home_helper.sh     toggles the monitor's input; run by the check 7 shortcut
+│   ├── go_home_helper.sh     toggles the monitor's input; run by the check 7 shortcut
+│   ├── mouse-buttons         prints Solaar's name for each Logitech mouse button pressed
+│   ├── scanpdf               feeder (duplex) scan from the Canon MF743Cdw to PDF
+│   ├── scanflatbed           flatbed scan from the same scanner to PDF
+│   └── syncthing-health      desktop alert when Syncthing stops syncing
 ├── vscode-setup/             VS Code Brief/SlickEdit parity setup
 │   └── setting-up-vscode.md  its own continuation doc — read separately
+├── CLAUDE.md                 short orientation for Claude sessions
+├── README.md                 user-facing summary
 └── setting-up-linuxjjk.md    this file
 ```
 
 Machine-local files that live in `$HOME` and are deliberately **not** in here:
 
 - `~/.gitid` — this machine's git identity. Never copied between machines.
+- `~/.bashrc_local` — per-machine shell setup, sourced at the end of
+  `bashrc_jjk` (see below).
 - `~/.gitconfig`, `~/.aliases` — symlinks into this directory, made by `init`.
 
 ## `init`, check by check
@@ -184,7 +193,7 @@ Design decisions and why:
 - **`~/.bash_aliases` was considered and rejected.** Debian/Mint's stock
   `~/.bashrc` sources it if present, so it would have needed zero `.bashrc`
   edits. Rejected because it's semantically "your aliases", it's a single slot
-  (any machine with a real one forces a fallback, so behaviour would differ per
+  (any machine with a real one forces a fallback, so behavior would differ per
   machine), and `~/.bashrc` is a `/etc/skel` copy that is Jeff's to edit anyway.
 
 Then `warn_competing_hooks` — any other uncommented line sourcing a config *by
@@ -258,7 +267,7 @@ Hasher is the first of `sha256sum`, `sha1sum`, `md5sum`, `cksum` that exists.
 | install.sh failed, or install ran but check still fails | red |
 | no hashing tool at all | green for the install + yellow that changes can't be detected |
 
-The **adopt** row handles a machine set up before stamping existed (this one).
+The **adopt** row handles a machine set up before stamping existed (`jeffklinux`).
 It avoids a pointless reinstall, but only adopts if the one thing
 `check-install.sh` downgrades to a warning — the active `keybindings.json` —
 really does match what ships here. Otherwise it declines to adopt and offers
@@ -414,24 +423,24 @@ the new path and reports `block repointed`. A machine still carrying the old
 block keeps working in the meantime — the block is `[ -f … ] &&` guarded, so it
 silently sources nothing rather than erroring, until `init` runs there.
 
-Changes made this session:
+**Per-machine setup lives in `~/.bashrc_local`** (since 2026-10-21, commit
+`b2cd4a7`). `bashrc_jjk` sources it last, if present, and otherwise prints a
+yellow one-line NOTE suggesting one. `PATH` and the `COLOR_*` variables are
+already set by then, so the local file can use them. It stays behind when the
+directory travels; typical contents are a `umask` for an NFS mount, an SDK's
+setup script, license-server variables, API keys.
 
-**Per-machine block at the bottom.** `uname -n` selects; unknown machines get a
-yellow nag:
+This replaced an earlier block at the bottom of `bashrc_jjk` that picked
+settings by `uname -n` (`banshee` got `umask 002`, `jeffklinux` nothing, and an
+unknown host a yellow nag). Keeping every machine's settings in the portable
+file did not scale and put machine-only details into the shared copy.
 
-```bash
-if [[ "$(uname -n)" == "banshee" ]]; then
-    umask 002                     # group-writable, for the NFS mount to Unraid
-elif [[ "$(uname -n)" == "jeffklinux" ]]; then
-    true                          # nothing machine-specific here yet
-else
-    echo -e "${COLOR_YELLOW}${BASH_SOURCE[0]} has not yet been customized for your machine.${COLOR_NC}"
-fi
-```
+The NOTE goes to stdout, which the README's "startup files must not print"
+gotcha warns about. It is harmless in practice: only interactive shells reach
+`bashrc_jjk` (plus `go_home_helper.sh`, whose output goes nowhere), so `scp`
+and friends never see it.
 
-Note this box is `jeffklinux`, so `umask 002` does **not** apply here — that was
-Jeff's explicit choice when asked (hostname, not username; `banshee` is the
-username here, and his original note said `uname -m`, which is the CPU arch).
+Other changes made in the first session:
 
 **Idempotent PATH.** Was `export PATH="$SCRIPT_DIR/bin:$HOME/.local/bin:$PATH"`,
 which duplicated entries on every re-source (PATH is exported, so nested shells
@@ -479,7 +488,12 @@ confirmed a strict superset of the old `~/.gitconfig` except `user.*` before the
 old one was replaced; afterwards `git var GIT_AUTHOR_IDENT` was correct,
 `git config --list --show-origin` showed the identity coming from `~/.gitid`,
 and a real test commit in a scratch repo was authored correctly. Old file
-preserved at `~/.gitconfig.pre-linuxjjk.bak`.
+preserved at `~/.gitconfig.pre-linuxjjk.bak` (on `jeffklinux`).
+
+`merge.tool` / `merge.guitool` are `kdiff3` (`/usr/bin/kdiff3`, labeled
+Base / Local (mine) / Remote (theirs)); meld is the difftool. The `git db`
+alias diffs against `merge-base origin/HEAD HEAD`, so it works in both `main`
+and `master` repos (2026-09-30).
 
 `difftool.meld.cmd` was changed from `~/.local/bin/git-meld-wrapper.sh` to bare
 `git-meld-wrapper.sh` so PATH resolves it. Trade-off: only works from shells
@@ -490,14 +504,16 @@ Note `git config --global --list` does **not** expand includes — use
 
 ## `bin/`
 
-Created this session. `gitbranch`, `git-meld-wrapper.sh`, and
+Created 2026-08-25. `gitbranch`, `git-meld-wrapper.sh`, and
 `git-tidy-branches` were consolidated here out of `~/.local/bin` and the
-top level of this directory. `~/.local/bin` retains only unrelated things
-(`claude`, `go-p1`, `go-pc`, `herdr`, `herdr-follow`, `pairing`, `screengrab`).
+top level of this directory. On `banshee`, a leftover
+`~/.local/bin/git-meld-wrapper.sh` symlink to the old top-level location was
+dangling and was removed 2026-12-06; `.gitconfig` names the wrapper bare, so
+PATH finds `bin/`.
 
 **`bin/gitbranch` was then deleted.** It was a python3 script duplicating the
 `gitbranch()` shell function in `.aliases`, and shell functions beat PATH
-lookups, so the script was dead code feeding nothing. Confirmed behaviourally
+lookups, so the script was dead code feeding nothing. Confirmed behaviorally
 identical across 11 cases (normal branches, `users/banshee/*` → `(~/…)` rewrite,
 other users' prefixes, detached HEAD, empty repo, non-git dir). The function is
 also 3.2× faster — 100 invocations: 854 ms vs 2771 ms, ~19 ms off every prompt
@@ -546,7 +562,7 @@ per command.
 This mattered more than it looks. Hardcoded `origin/main` did not error in a
 `master` repo — it **silently dropped commits**. Verified against a purpose-built
 `master` clone whose `origin/master` was one commit ahead of anything local: the
-hardcoded version showed that commit **zero** times, and labelled the trunk
+hardcoded version showed that commit **zero** times, and labeled the trunk
 `(master)` instead of `(origin/master, master)`. Checked against four repo
 shapes: `main`, `master`, a `master` clone with `origin/HEAD` deleted (falls to
 step 2), and one whose `origin/HEAD` points at `develop`.
@@ -589,6 +605,67 @@ Wide/Fullwidth, 1 otherwise — and getting that right in awk is where this clas
 script normally breaks. Verified against glibc's `wcswidth` at widths from 120 down
 to 30 columns: no row ever exceeds the window, no subject or author text is lost,
 and a parenthesized author never splits across rows.
+
+### `bin/scanpdf` and `bin/scanflatbed` (2026-10-13)
+
+Scan from the Canon MF743Cdw (`printer.home`) over eSCL via sane-airscan,
+color, 300 dpi (the most eSCL offers), letter size, to a PDF in
+`~/Documents/Scanned Documents/scan_YYYYMMDD_HHMMSS.pdf` unless a name is
+given. `scanpdf` takes the whole feeder, both sides (`--legal` for legal
+height); `scanflatbed` takes one page from the glass. The scanner cannot
+detect a document's size, so a smaller original lands on a letter page.
+
+The device is the static `airscan:e0:Canon MF743Cdw` entry in
+`/etc/sane.d/airscan.conf`, because mDNS does not cross the VLANs; the
+scripts' `ESCL=` URL must match it.
+
+Both scripts first ask `…/eSCL/ScannerStatus` with a 10 s timeout. After every
+scan the scanner's port 80 silently drops connections for about 5 minutes, and
+`scanimage` then just hangs; the pre-check turns that into a message.
+`scanpdf` also stops on `ScannerAdfEmpty`. Output goes to a temp file beside
+the target and is renamed into place, so a jam never leaves half a PDF; a
+partial feeder scan with a non-zero `scanimage` status is kept, with a
+warning. Neither overwrites an existing file. `scanpdf` prints the result
+path shell-escaped (`printf %q`), ready to paste; `scanflatbed` still prints
+it raw.
+
+Don't run a test scan unless Jeff asks: each one starts another 5-minute
+lockout.
+
+### `bin/mouse-buttons`
+
+Prints Solaar's name for each button on a Logitech mouse as it is pressed —
+for working out what to bind. Solaar only hears a button whose control is
+*diverted*, so the script temporarily diverts every divertable control
+(never saved to the device, undone on exit including Ctrl-C) and decodes the
+`REPROG_CONTROLS_V4` notifications. Imports Solaar's own library from
+`/usr/share/solaar/lib`, with shims for both 1.1.11 and 1.1.20. Quit the
+Solaar tray app first: two processes talking HID++ to one receiver confuse
+each other. `--list` lists the controls, `--seconds N` stops after N seconds.
+
+### `bin/syncthing-health` (2026-10-25)
+
+Asks the local Syncthing's REST API whether it is healthy and puts up a
+critical KDE notification (with an "Open Syncthing" button) when it isn't:
+a folder in error or paused, failed items, a peer unseen for 6+ hours,
+entries in Syncthing's own error list, or Syncthing not answering at all.
+It notifies on a new problem, reminds every 4 hours while the problem lasts,
+and says once when it clears. State is in `~/.local/state/syncthing-health/`.
+`--dry-run` prints the findings, `--test` shows a sample notification.
+
+Why it exists: `~/Documents/.stfolder` vanished on 2026-09-25 (cause never
+found), and the folder sat in "folder marker missing" for a month with
+nothing scanned or sent. The only signs were the journal and this machine's
+own GUI. The server's GUI still said this machine was "Up to Date", because
+that label only means the remote has everything the *server* has.
+
+Run by machine-local units in `~/.config/systemd/user/` (not in this repo):
+`syncthing-health.timer` (5 min after the user manager starts, then every
+10 min) and `syncthing-health-login.service` (wanted by
+`graphical-session.target`; waits 90 s for Syncthing to start its folders,
+then runs `--login`, which always shows an open problem). Both use
+`KillMode=process` so the detached `notify-send --wait` that backs the button
+outlives the script.
 
 ## Monitor input (`.aliases`, `bin/go_home_helper.sh`)
 
@@ -737,11 +814,11 @@ No feature is called done on inspection. The pattern:
    `FAKE_SUDO_RC`, `FAKE_PGREP_RC`, `FAKE_INSTALL_RC`).
 4. **Run under a pty** (`script -qec … /dev/null`) as well as with
    `</dev/null`, and always with an outer `timeout`.
-5. **Check colours as bytes** (`| cat -v`) rather than by eye.
+5. **Check colors as bytes** (`| cat -v`) rather than by eye.
 
 Roughly 40 cases have been exercised this way: every `.gitid` state, every
 symlink state, both hook mechanisms plus tampered/duplicate/absent variants,
-all eight group states, all seven VS Code states, and colour/no-colour output.
+all eight group states, all seven VS Code states, and color/no-color output.
 
 Added 2026-10-22/23:
 
@@ -761,9 +838,10 @@ Added 2026-10-22/23:
 - **KWin scripts:** `print()` output does not reach the journal here. To see a
   script's output, have it `callDBus` back to a listener, as kdotool does.
 
-## Current state of this machine (`jeffklinux`, Linux Mint)
+## `jeffklinux` (Linux Mint, Cinnamon) — as of 2026-08-26
 
-`~/.linuxjjk/init` output as of writing:
+Not revisited since; it has none of the 2026-10 work yet.
+`~/.linuxjjk/init` output as of then:
 
 ```
 ~/.gitid valid  (Jeff Kellam <jeff.kellam@sesame.com>)
@@ -781,27 +859,45 @@ WARNING: banshee is in the 'i2c' group, but this login session started before th
 
 Both remaining warnings clear on a log out / log back in.
 
-## `banshee` (Fedora 44, Plasma 6.7.4, Wayland) — as of 2026-10-23
+## `banshee` (Fedora 45 KDE, Plasma 6, Wayland) — as of 2026-12-06
 
-- The Plasma shortcut is installed, active and confirmed by Jeff in both
-  NumLock states. Its label still reads "Monitor to DisplayPort (home)": `init`
-  only sets the name when it creates the shortcut. Rename in System Settings,
-  or delete it and re-run `init` to get "Toggle monitor input (DisplayPort /
-  Thunderbolt)".
-- **`kdotool` is not installed yet**, so `code` always reuses an existing
-  window. The next full `init` run will want the sudo password for
-  `cargo dbus-devel`, then spend a minute or two building it.
-- A full `init` has not been run on this box since checks 7 and 8 changed —
-  only the individual checks.
+Checked read-only; `init` itself was not run.
+
+- Hook is the `~/.bashrc.d/50-linuxjjk.sh` drop-in (Fedora loops over the
+  directory), which holds nothing else. `~/.gitconfig` and `~/.aliases` are
+  symlinks into this directory; `~/.gitid` and `~/.bashrc_local` exist.
+- The Plasma shortcut is installed, both keys bound in kglobalaccel, and was
+  confirmed by Jeff in both NumLock states (2026-10-23). Its label still reads
+  "Monitor to DisplayPort (home)": `init` only sets the name when it creates the
+  shortcut. Rename in System Settings, or delete it and re-run `init` to get
+  "Toggle monitor input (DisplayPort / Thunderbolt)".
+- **`kdotool` 0.3.0 is installed** in `~/.local/bin`, by `cargo install` from
+  crates.io (`~/.local/.crates.toml`; binary dated 2026-10-21 06:31). The
+  2026-10-23 version of this doc said it was not installed yet; that was wrong
+  or out of date when written.
+- The VS Code stamp in `~/.config/linuxjjk/vscode.stamp` matches the current
+  payload hash.
+- `banshee` is in `dialout`; there is no `i2c` group (Fedora's udev rules give
+  the session user the monitor's `/dev/i2c-*`), so that check is silent.
+- **`kdiff3` is not installed**, though `.gitconfig` makes it the merge tool —
+  `git mergetool` fails here until it is (`sudo dnf install kdiff3`).
+- Syncthing health units are installed in `~/.config/systemd/user/` (see
+  `bin/syncthing-health` above).
+- Whether a full `init` has run since checks 7 and 8 changed is not recorded.
 
 ## Open items
 
 **Needs Jeff's decision or action:**
 
-- **The 2026-10 commits on `master` are local only** (`a2b51de` kdotool,
-  `5e49fa3` Plasma shortcut, `9b0952f` input toggle). Ask before pushing.
-- **The USB sticks are stale again** — none of the 2026-10 work is on them.
-  Ask before syncing.
+- **Five commits on `master` are local only**, 2026-10-21→23: `b2cd4a7`
+  (`~/.bashrc_local`), `a2b51de` (kdotool), `5e49fa3` (Plasma shortcut),
+  `9b0952f` (input toggle), `e354655` (this doc). Ask before pushing.
+- **Uncommitted work** as of 2026-12-06: `bin/syncthing-health` (new,
+  untracked), the `printf %q` change to `bin/scanpdf`, this doc's updates, and
+  `CLAUDE.md` (new, untracked). Ask before committing.
+- **`kdiff3` missing on `banshee`** — install it, or change `merge.tool`.
+- **The USB sticks are stale again** — none of the 2026-10 or later work is on
+  them. Ask before syncing.
 
 - **Both USB sticks were re-synced 2026-08-26** and verified identical to
   `~/.linuxjjk` (30 files each) — `bin/` gained `jjk_gitlog.py` and the four view
@@ -818,12 +914,12 @@ Both remaining warnings clear on a log out / log back in.
 - **The USB copy of `vscode-setup` is now stale.** `~/vscode-setup/` was the
   other redundant copy and was deleted 2026-08-25 after confirming it was
   byte-identical to `vscode-setup/` here.
-- **`~/.bashrc.d/` still holds the predecessor setup** (`.bashrc`, an older fork
+- **On `jeffklinux`, `~/.bashrc.d/` still holds the predecessor setup** (`.bashrc`, an older fork
   of `bashrc_jjk`; `.aliases`, an older fork with `ddccontrol`-based
   `laptop`/`windows`/`homepc` instead of `ddcutil`-based `work`/`home`). Nothing
   sources it any more — he removed the hand-added hook from `~/.bashrc`. Safe to
   retire when he's ready.
-- **Log out / back in** for `dialout` and `i2c`.
+- **Log out / back in** for `dialout` and `i2c` on `jeffklinux`.
 
 **USB round-trip notes:**
 
@@ -846,14 +942,19 @@ Both remaining warnings clear on a log out / log back in.
 - **`.aliases` hardcodes `users/banshee/`** in `gitbranch()`. On a machine where
   he's a different user, the `(~/feature)` branch-name rewrite silently stops
   firing. `$USER` or a configurable prefix would travel better.
+- **`git-sl` hardcodes `USER = "jkellam"`** for the `origin/<user>/*` branches
+  in the stack — same portability problem.
 - **`mergetool.meld.cmd` is broken on Linux** — points at
-  `'~/AppData/Local/Programs/meld/meld'`, a Windows path. `difftool` is fine;
-  `git mergetool` with meld would fail. It's in the portable file, so it follows
-  him everywhere.
+  `'~/AppData/Local/Programs/meld/meld'`, a Windows path. `merge.tool` is
+  kdiff3, so this only bites with `git mergetool --tool=meld`. It's in the
+  portable file, so it follows him everywhere.
+- **Other Windows leftovers in `.gitconfig`**: `credential.helper = manager`
+  (overridden for github.com and gist by `gh auth git-credential`),
+  `[winUpdater]`, and `git top`, which rewrites `/` to `\`.
 - **`init` is bash-only** by design (`BASH_SOURCE`, `bind`, that `PS1`). A zsh
   or macOS machine is a separate problem, not a tweak.
-- Backups left behind: `~/.gitconfig.pre-linuxjjk.bak`,
-  `~/.bashrc.linuxjjk.bak`. Delete when confident.
+- Backups left behind on `jeffklinux`: `~/.gitconfig.pre-linuxjjk.bak`,
+  `~/.bashrc.linuxjjk.bak`. Delete when confident. (None on `banshee`.)
 
 **From the VS Code side** (see `vscode-setup/setting-up-vscode.md` for detail):
 
@@ -861,10 +962,11 @@ Both remaining warnings clear on a log out / log back in.
   tests but is **still awaiting his verdict from actual use**.
 - `lastmac.e` holds one unbound, unported SlickEdit macro — ask if he wants it.
 
-## Memories saved this session
+## Related Claude memory
 
-In `~/.claude/projects/-home-banshee/memory/`:
-
-- `feedback_init_status_colors.md` — the green/yellow/red rule above.
-- `feedback_answer_brevity.md` — keep answers short; don't recap state he
-  already knows.
+The first session saved `feedback_init_status_colors.md` and
+`feedback_answer_brevity.md` in `~/.claude/projects/-home-banshee/memory/`.
+Neither exists any more (checked 2026-12-06). The color rule lives in "Hard
+rules" above and in `CLAUDE.md`; brevity is covered by the memory
+`answer_the_question_asked.md`. Also relevant: `never_push_without_permission.md`
+and `scanner_post_scan_lockout.md`.
