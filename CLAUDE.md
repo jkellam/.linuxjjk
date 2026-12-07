@@ -160,11 +160,10 @@ Machine-local, deliberately **not** in the repo: `~/.gitid` (git identity),
 - Here the hook is the `~/.bashrc.d/50-linuxjjk.sh` drop-in. `~/.gitconfig` and
   `~/.aliases` are symlinks into the repo. `kdotool` 0.3.0 is in `~/.local/bin`. The VS
   Code stamp matches the current payload.
-- Remote `origin` = `github.com/jkellam/.linuxjjk`. `master` was **5 commits ahead** of
-  `origin/master` (b2cd4a7…e354655, 2026-10-21→23) plus uncommitted work (`bin/scanpdf`
-  prints a `%q`-escaped path, `bin/syncthing-health` is new and untracked, the setup doc
-  was brought up to date 2026-12-06, and this file is untracked). Don't push or commit
-  without being asked.
+- Remote `origin` = `github.com/jkellam/.linuxjjk`, which is **public**, so anything
+  pushed is published. Everything was pushed on 2026-12-06 with Jeff's OK
+  (`origin/master` = `2909d8c`). Don't commit or push without being asked, and ask again
+  before every push.
 
 ## Known stale spots / warts (verified 2026-12-06; not yet fixed)
 

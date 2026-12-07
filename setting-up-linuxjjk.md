@@ -889,12 +889,10 @@ Checked read-only; `init` itself was not run.
 
 **Needs Jeff's decision or action:**
 
-- **Five commits on `master` are local only**, 2026-10-21→23: `b2cd4a7`
-  (`~/.bashrc_local`), `a2b51de` (kdotool), `5e49fa3` (Plasma shortcut),
-  `9b0952f` (input toggle), `e354655` (this doc). Ask before pushing.
-- **Uncommitted work** as of 2026-12-06: `bin/syncthing-health` (new,
-  untracked), the `printf %q` change to `bin/scanpdf`, this doc's updates, and
-  `CLAUDE.md` (new, untracked). Ask before committing.
+- **Everything is pushed** as of 2026-12-06, with Jeff's OK (`origin/master` =
+  `2909d8c`, which includes the 2026-10 commits, `CLAUDE.md`, the `scanpdf`
+  change and `bin/syncthing-health`). `origin` is a **public** GitHub repo.
+  Ask before every push.
 - **`kdiff3` missing on `banshee`** — install it, or change `merge.tool`.
 - **The USB sticks are stale again** — none of the 2026-10 or later work is on
   them. Ask before syncing.
