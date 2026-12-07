@@ -74,4 +74,4 @@ fi
 chmod "$(printf %o $(( 0666 & ~0$(umask) )))" -- "$tmp"   # mktemp made it 0600
 mv -- "$tmp" "$out" || exit 1
 trap - EXIT
-echo "$out"
+printf '%q\n' "$out"            # shell-escaped, ready to paste
