@@ -1,0 +1,1489 @@
+#!/usr/bin/env bash
+##============================================================================
+##  kdeinit -- bring a Fedora machine close to banshee's desktop: KDE Plasma
+##  instead of GNOME, banshee's Plasma settings, and the usual apps.
+##
+##  Runs ONLY on Fedora.  Anywhere else it says so and changes nothing.
+##
+##  It is meant to be run twice, the same command both times:
+##
+##    1. From whatever session the machine has (GNOME is fine): repositories,
+##       KDE Plasma, Plasma's login screen, packages and codecs, Claude Code,
+##       FreeCAD and Bambu Studio.  Then reboot and log into Plasma.
+##    2. From inside Plasma: the Plasma settings (key repeat, touchpad,
+##       Konsole, desktops, shortcuts, the mouse's Haptic button, the panel,
+##       desktop icons), then init for the shell, git and the monitor-input
+##       shortcut.
+##
+##  Like init it is safe to re-run: it changes only what is not already
+##  right, never overwrites a file it did not create, and colors mean the
+##  same thing -- green right (or fixed), yellow possibly off but nothing it
+##  can safely do, red still wrong when it finishes.
+##
+##      kdeinit             do it
+##      kdeinit --dry-run   say what would change, change nothing
+##
+##  See "kdeinit" in setting-up-linuxjjk.md for the why behind each step.
+##
+##  Nothing here depends on this directory being called ".linuxjjk" -- every
+##  path is derived from SCRIPT_DIR below.
+##============================================================================
+set -u
+
+SCRIPT_DIR=$(dirname "$(realpath "${BASH_SOURCE[0]}")")
+DATA_DIR="$SCRIPT_DIR/kde"
+
+DRY_RUN=0
+for _arg in "$@"; do
+    case $_arg in
+        --dry-run) DRY_RUN=1 ;;
+        -h|--help) sed -n '3,27s/^## \{0,2\}//p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        *)         printf 'kdeinit: unknown option %s (try --help)\n' "$_arg" >&2; exit 2 ;;
+    esac
+done
+
+
+##============================================================================
+##  Colors and printers -- the same rules as init: printers only print,
+##  complain prints and tallies, and each check decides its own tally after
+##  any repair.
+##============================================================================
+if [[ -t 1 ]]; then
+    C_RED=$'\e[0;31m'
+    C_GREEN=$'\e[0;32m'
+    C_YELLOW=$'\e[1;33m'
+    C_BOLD=$'\e[1m'
+    C_NC=$'\e[0m'
+else
+    C_RED='' C_GREEN='' C_YELLOW='' C_BOLD='' C_NC=''
+fi
+
+CONT=''
+CONT_COLOR=''
+
+red()     { CONT='       '   CONT_COLOR="$C_RED";    printf '%s\n' "${C_RED}${1}${C_NC}"; }
+yellow()  { CONT='         ' CONT_COLOR="$C_YELLOW"; printf '%s\n' "${C_YELLOW}${1}${C_NC}"; }
+green()   { CONT='  '        CONT_COLOR="$C_GREEN";  printf '%s\n' "${C_GREEN}${1}${C_NC}"; }
+cont()    { printf '%s\n' "${CONT_COLOR}${CONT}${1}${C_NC}"; }
+info()    { printf '%s\n' "$1"; }
+section() { printf '\n%s\n' "${C_BOLD}== ${1}${C_NC}"; }
+
+ERRORS=0
+WARNINGS=0
+PENDING=0
+
+complain() {
+    local level="$1" msg="$2"
+    if [[ $level == error ]]; then
+        red "ERROR: $msg"
+        ERRORS=$((ERRORS + 1))
+    else
+        yellow "WARNING: $msg"
+        WARNINGS=$((WARNINGS + 1))
+    fi
+}
+
+##  --dry-run: what a check would do instead of doing it.
+would() { CONT='       ' CONT_COLOR=''; printf '%s\n' "would: $1"; PENDING=$((PENDING + 1)); }
+
+tildify() { printf '%s' "${1/#$HOME/\~}"; }
+
+##  Reasons the machine needs a reboot, collected for the summary.
+REBOOT_REASONS=()
+
+
+##============================================================================
+##  Fedora only.  Checked before anything else can run.
+##
+##  KDEINIT_OS_RELEASE exists only so the refusal can be tested without
+##  another distro to hand; nothing else reads it.
+##============================================================================
+OS_RELEASE=${KDEINIT_OS_RELEASE:-/etc/os-release}
+
+read_os_release() {
+    # shellcheck disable=SC1090  # the path is the point: tests point it elsewhere
+    ( . "$OS_RELEASE" 2>/dev/null && printf '%s\n%s\n' "${ID:-}" "${PRETTY_NAME:-an unknown OS}" )
+}
+
+{ IFS= read -r OS_ID; IFS= read -r OS_NAME; } < <(read_os_release)
+OS_ID=${OS_ID:-}
+OS_NAME=${OS_NAME:-an unknown OS}
+
+if [[ $OS_ID != fedora ]]; then
+    red "ERROR: kdeinit only runs on Fedora, and this is ${OS_NAME}."
+    cont "Nothing was changed."
+    exit 1
+fi
+
+if (( EUID == 0 )); then
+    red "ERROR: run kdeinit as yourself, not as root -- it asks sudo for the parts that need it."
+    exit 1
+fi
+
+
+##============================================================================
+##  Small shared helpers.
+##============================================================================
+pkg_installed() { rpm -q --quiet -- "$1"; }
+
+repo_enabled() {
+    dnf repolist --enabled 2>/dev/null | awk 'NR > 1 { print $1 }' | grep -qx -- "$1"
+}
+
+have_sudo() {
+    command -v sudo >/dev/null 2>&1 && return 0
+    complain error "sudo is not available, so $1 cannot be done here."
+    return 1
+}
+
+APPS_DIR="$HOME/Applications"
+XDG_DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
+XDG_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}"
+APPLICATIONS="$XDG_DATA/applications"
+ICONS="$XDG_DATA/icons/hicolor"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/linuxjjk"
+KDEINIT_STATE="$XDG_CONFIG/linuxjjk/kdeinit.state"
+
+state_get() { [[ -r $KDEINIT_STATE ]] && sed -n "s/^$1=//p" "$KDEINIT_STATE" | tail -n 1; }
+state_set() {
+    mkdir -p "$(dirname "$KDEINIT_STATE")" || return 1
+    { [[ -r $KDEINIT_STATE ]] && grep -v "^$1=" "$KDEINIT_STATE"; printf '%s=%s\n' "$1" "$2"; } \
+        > "$KDEINIT_STATE.tmp" && mv -f "$KDEINIT_STATE.tmp" "$KDEINIT_STATE"
+}
+
+
+##============================================================================
+##  Repositories.
+##
+##  Each is added the way its publisher documents for Fedora, and only when
+##  it is not already enabled.  They come first because the package step
+##  installs from all of them in one transaction.
+##============================================================================
+FEDORA_VERSION=$(rpm -E %fedora)
+
+##----------------------------------------------------------------------------
+##  RPM Fusion: the H.264/H.265 encoders and decoders Fedora cannot ship
+##  (libavcodec-freeworld, x264/x265, the OBS x264 plugin, the freeworld
+##  gstreamer plugins and Mesa VA drivers), and the NVIDIA driver.
+##----------------------------------------------------------------------------
+check_rpmfusion() {
+    local kind missing=() urls=()
+    for kind in free nonfree; do
+        pkg_installed "rpmfusion-$kind-release" || missing+=("$kind")
+    done
+
+    if (( ${#missing[@]} == 0 )); then
+        green "RPM Fusion (free and nonfree) is set up"
+        return 0
+    fi
+
+    for kind in "${missing[@]}"; do
+        urls+=("https://mirrors.rpmfusion.org/$kind/fedora/rpmfusion-$kind-release-$FEDORA_VERSION.noarch.rpm")
+    done
+
+    if (( DRY_RUN )); then
+        would "add the RPM Fusion ${missing[*]} repositories"
+        return 0
+    fi
+    have_sudo "adding RPM Fusion" || return 1
+
+    sudo dnf install -y "${urls[@]}"
+    for kind in free nonfree; do
+        if ! pkg_installed "rpmfusion-$kind-release"; then
+            complain error "RPM Fusion $kind could not be added; the codecs and NVIDIA driver need it."
+            return 1
+        fi
+    done
+    green "RPM Fusion (free and nonfree) added"
+}
+
+##----------------------------------------------------------------------------
+##  Fedora's own Cisco OpenH264 repository, off by default on some installs.
+##----------------------------------------------------------------------------
+check_openh264_repo() {
+    if repo_enabled fedora-cisco-openh264; then
+        green "Fedora's Cisco OpenH264 repository is enabled"
+        return 0
+    fi
+    if (( DRY_RUN )); then
+        would "enable the fedora-cisco-openh264 repository"
+        return 0
+    fi
+    have_sudo "enabling OpenH264" || return 1
+
+    sudo dnf config-manager setopt fedora-cisco-openh264.enabled=1
+    if repo_enabled fedora-cisco-openh264; then
+        green "Fedora's Cisco OpenH264 repository enabled"
+        return 0
+    fi
+    complain error "could not enable the fedora-cisco-openh264 repository."
+    return 1
+}
+
+check_brave_repo() {
+    if repo_enabled brave-browser; then
+        green "Brave's repository is enabled"
+        return 0
+    fi
+    if (( DRY_RUN )); then
+        would "add Brave's repository"
+        return 0
+    fi
+    have_sudo "adding Brave's repository" || return 1
+
+    sudo dnf config-manager addrepo \
+         --from-repofile=https://brave-browser-rpm-release.s3.brave.com/brave-browser.repo
+    if repo_enabled brave-browser; then
+        green "Brave's repository added"
+        return 0
+    fi
+    complain error "could not add Brave's repository."
+    return 1
+}
+
+##----------------------------------------------------------------------------
+##  1Password documents writing the .repo by hand; its package later takes the
+##  file over (and comments out repo_gpgcheck, as it has on banshee).
+##----------------------------------------------------------------------------
+check_1password_repo() {
+    local file=/etc/yum.repos.d/1password.repo
+
+    if repo_enabled 1password; then
+        green "1Password's repository is enabled"
+        return 0
+    fi
+    if [[ -e $file ]]; then
+        complain warn "$file exists but its repository is not enabled; kdeinit leaves it alone."
+        cont "Enable it, or move it aside and re-run kdeinit."
+        return 1
+    fi
+    if (( DRY_RUN )); then
+        would "add 1Password's repository and signing key"
+        return 0
+    fi
+    have_sudo "adding 1Password's repository" || return 1
+
+    sudo rpm --import https://downloads.1password.com/linux/keys/1password.asc
+    printf '%s\n' \
+        '[1password]' \
+        'name=1Password Stable Channel' \
+        'baseurl=https://downloads.1password.com/linux/rpm/stable/$basearch' \
+        'enabled=1' \
+        'gpgcheck=1' \
+        'repo_gpgcheck=1' \
+        'gpgkey=https://downloads.1password.com/linux/keys/1password.asc' |
+        sudo tee "$file" >/dev/null
+
+    if repo_enabled 1password; then
+        green "1Password's repository added"
+        return 0
+    fi
+    complain error "could not add 1Password's repository."
+    return 1
+}
+
+##----------------------------------------------------------------------------
+##  Proton publishes a per-Fedora-release package that sets up the repo.  Its
+##  version is in the file name, so the directory listing is asked for it.
+##----------------------------------------------------------------------------
+check_protonvpn_repo() {
+    local base="https://repo.protonvpn.com/fedora-$FEDORA_VERSION-stable/protonvpn-stable-release"
+    local rpm_name
+
+    if repo_enabled protonvpn-fedora-stable; then
+        green "Proton VPN's repository is enabled"
+        return 0
+    fi
+    if (( DRY_RUN )); then
+        would "add Proton VPN's repository (protonvpn-stable-release)"
+        return 0
+    fi
+    have_sudo "adding Proton VPN's repository" || return 1
+
+    rpm_name=$(curl -fsSL --max-time 30 "$base/" 2>/dev/null |
+                   grep -o 'protonvpn-stable-release-[0-9][^"<>]*\.noarch\.rpm' | sort -uV | tail -n 1)
+    if [[ -z $rpm_name ]]; then
+        complain error "found no protonvpn-stable-release package for Fedora $FEDORA_VERSION at"
+        cont "$base/ -- Proton may not have published one for this release yet."
+        return 1
+    fi
+
+    sudo dnf install -y "$base/$rpm_name"
+    if repo_enabled protonvpn-fedora-stable; then
+        green "Proton VPN's repository added"
+        return 0
+    fi
+    complain error "could not add Proton VPN's repository."
+    return 1
+}
+
+
+##============================================================================
+##  KDE Plasma and its login screen.
+##
+##  GNOME is left installed: removing it from a Workstation install takes
+##  things Fedora Workstation expects with it, and an unused GNOME costs only
+##  disk space.  Plasma becomes the login screen, which is what makes the
+##  machine boot into it.
+##============================================================================
+check_kde_desktop() {
+    if pkg_installed plasma-workspace; then
+        green "KDE Plasma installed ($(rpm -q --qf '%{VERSION}' plasma-workspace))"
+        return 0
+    fi
+
+    if (( DRY_RUN )); then
+        would "install the KDE Plasma Workspaces environment (@kde-desktop-environment)"
+        return 0
+    fi
+    have_sudo "installing KDE Plasma" || return 1
+
+    info "KDE Plasma is not installed; installing it.  dnf lists what it will add and asks first."
+    sudo dnf install @kde-desktop-environment
+
+    if pkg_installed plasma-workspace; then
+        green "KDE Plasma installed ($(rpm -q --qf '%{VERSION}' plasma-workspace))"
+        return 0
+    fi
+    complain error "KDE Plasma is still not installed (dnf was declined or failed)."
+    return 1
+}
+
+##----------------------------------------------------------------------------
+##  Plasma's own login manager (plasmalogin) where this Fedora has it; SDDM,
+##  its predecessor, otherwise.  display-manager.service is the alias systemd
+##  starts at boot, so it is what decides.
+##----------------------------------------------------------------------------
+check_display_manager() {
+    local current want unit
+
+    current=$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null)
+    current=${current##*/}
+
+    for unit in plasmalogin.service sddm.service; do
+        if [[ -e /usr/lib/systemd/system/$unit ]]; then
+            want=$unit
+            break
+        fi
+    done
+
+    if [[ -z ${want:-} ]]; then
+        if (( DRY_RUN )) && ! pkg_installed plasma-workspace; then
+            would "make Plasma's login manager the login screen (once Plasma is installed)"
+            return 0
+        fi
+        complain error "neither plasmalogin nor sddm is installed, so the login screen cannot be Plasma's."
+        return 1
+    fi
+
+    if [[ $current == "$want" ]]; then
+        green "the login screen is Plasma's (${want%.service})"
+        return 0
+    fi
+
+    if (( DRY_RUN )); then
+        would "switch the login screen from ${current:-none} to ${want%.service}"
+        return 0
+    fi
+    have_sudo "switching the login screen" || return 1
+
+    [[ -n $current ]] && sudo systemctl disable "$current"
+    sudo systemctl enable --force "$want"
+
+    current=$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null)
+    if [[ ${current##*/} == "$want" ]]; then
+        green "the login screen is now Plasma's (${want%.service}); takes effect at the next boot"
+        if pkg_installed gnome-shell; then
+            cont "GNOME stays installed.  If the login screen offers a session menu, pick Plasma."
+        fi
+        REBOOT_REASONS+=("the login screen changed to Plasma's")
+        return 0
+    fi
+    complain error "could not make ${want%.service} the login screen."
+    return 1
+}
+
+
+##============================================================================
+##  Packages, in one dnf transaction so there is one list to read and one
+##  question to answer.
+##============================================================================
+BASE_PACKAGES=(
+    git                         # init and everything in .gitconfig / bin/git-*
+    solaar                      # the MX Master 4's Haptic button -> Overview
+    syncthing                   # file sync; run as a user service (check_syncthing)
+    ddcutil                     # monitor input switching (.aliases, go_home_helper.sh)
+    meld kdiff3                 # .gitconfig's difftool and mergetool
+    fuse-libs                   # older AppImages need FUSE 2
+    webkit2gtk4.1               # Bambu Studio's AppImage links against it
+    brave-browser
+    1password
+    proton-vpn-gnome-desktop    # Proton's GUI app (named for GNOME, used here on Plasma)
+    vlc
+    obs-studio
+)
+
+##  H.264 / H.265 for OBS and everything else -- the set banshee has.  Fedora's
+##  ffmpeg-free stays; libavcodec-freeworld adds the codecs it leaves out.
+CODEC_PACKAGES=(
+    libavcodec-freeworld
+    x264-libs x265-libs
+    obs-studio-plugin-x264
+    gstreamer1-plugins-ugly
+    gstreamer1-plugins-bad-freeworld
+    gstreamer1-plugin-openh264 openh264 mozilla-openh264
+)
+
+##----------------------------------------------------------------------------
+##  PCI vendor ids of the display controllers (class 0x03xxxx): 10de NVIDIA,
+##  8086 Intel, 1002 AMD.
+##----------------------------------------------------------------------------
+gpu_vendors() {
+    local dev class
+    for dev in /sys/bus/pci/devices/*; do
+        class=$(cat "$dev/class" 2>/dev/null) || continue
+        [[ $class == 0x03* ]] && cat "$dev/vendor" 2>/dev/null
+    done | sort -u
+}
+
+##  Hardware encoders and decoders for whatever GPU this machine has.
+gpu_packages() {
+    local vendor
+    for vendor in $(gpu_vendors); do
+        case $vendor in
+            0x10de) printf '%s\n' akmod-nvidia xorg-x11-drv-nvidia-cuda libva-nvidia-driver ;;
+            0x8086) printf '%s\n' intel-media-driver mesa-va-drivers-freeworld ;;
+            0x1002) printf '%s\n' mesa-va-drivers-freeworld ;;
+        esac
+    done | sort -u
+}
+
+secure_boot_enabled() {
+    command -v mokutil >/dev/null 2>&1 && mokutil --sb-state 2>/dev/null | grep -qi 'SecureBoot enabled'
+}
+
+check_packages() {
+    local p line nvidia_before=0
+    local -a want=() missing=() still=()
+
+    want=("${BASE_PACKAGES[@]}" "${CODEC_PACKAGES[@]}")
+    while read -r line; do [[ -n $line ]] && want+=("$line"); done < <(gpu_packages)
+
+    for p in "${want[@]}"; do
+        pkg_installed "$p" || missing+=("$p")
+    done
+
+    if (( ${#missing[@]} == 0 )); then
+        green "all ${#want[@]} packages installed (apps, codecs, GPU video drivers)"
+        return 0
+    fi
+
+    if (( DRY_RUN )); then
+        would "install ${#missing[@]} package(s): ${missing[*]}"
+        return 0
+    fi
+    have_sudo "installing packages" || return 1
+
+    pkg_installed akmod-nvidia && nvidia_before=1
+
+    info "Installing ${#missing[@]} package(s): ${missing[*]}"
+    info "dnf lists everything it will add and asks first."
+    sudo dnf install --skip-unavailable "${missing[@]}"
+
+    for p in "${missing[@]}"; do
+        pkg_installed "$p" || still+=("$p")
+    done
+
+    if (( ${#still[@]} == 0 )); then
+        green "installed ${#missing[@]} package(s)"
+    else
+        complain error "${#still[@]} package(s) are still not installed: ${still[*]}"
+        cont "dnf was declined, failed, or could not find them -- its output above says which."
+    fi
+
+    ##  A freshly installed NVIDIA driver builds its kernel module in the
+    ##  background, and with Secure Boot on the module will not load until its
+    ##  signing key is enrolled.
+    if (( ! nvidia_before )) && pkg_installed akmod-nvidia; then
+        REBOOT_REASONS+=("the NVIDIA driver was installed")
+        complain warn "the NVIDIA driver is building its kernel module, which takes a few minutes."
+        cont "Reboot only once this prints a version:  modinfo -F version nvidia"
+        if secure_boot_enabled; then
+            complain warn "Secure Boot is on, so the NVIDIA module must be signed with an enrolled key:"
+            cont "    sudo kmodgenca -a"
+            cont "    sudo mokutil --import /etc/pki/akmods/certs/public_key.der"
+            cont "Choose a one-time password, reboot, and enroll the key in the blue MOK screen."
+        fi
+    fi
+
+    (( ${#still[@]} == 0 ))
+}
+
+
+##----------------------------------------------------------------------------
+##  Syncthing runs as the user service its package ships
+##  (/usr/lib/systemd/user/syncthing.service), started at login whatever the
+##  desktop -- as on banshee.  Enabling it only adds the usual symlink under
+##  ~/.config/systemd/user.  Its web UI is http://127.0.0.1:8384; pairing
+##  devices and choosing folders is left to it.
+##----------------------------------------------------------------------------
+check_syncthing() {
+    if ! pkg_installed syncthing; then
+        (( DRY_RUN )) && { would "start Syncthing at login (systemctl --user enable --now syncthing.service)"; return 0; }
+        complain error "syncthing is not installed, so its service cannot be started."
+        return 1
+    fi
+
+    if systemctl --user is-enabled --quiet syncthing.service 2>/dev/null &&
+       systemctl --user is-active --quiet syncthing.service 2>/dev/null; then
+        green "Syncthing runs as a user service, started at login"
+        return 0
+    fi
+
+    if (( DRY_RUN )); then
+        would "start Syncthing at login (systemctl --user enable --now syncthing.service)"
+        return 0
+    fi
+
+    systemctl --user enable --now syncthing.service >/dev/null 2>&1
+    if systemctl --user is-enabled --quiet syncthing.service 2>/dev/null &&
+       systemctl --user is-active --quiet syncthing.service 2>/dev/null; then
+        green "Syncthing now runs as a user service, started at login (web UI: http://127.0.0.1:8384)"
+        return 0
+    fi
+    complain error "could not start syncthing.service -- see: systemctl --user status syncthing"
+    return 1
+}
+
+
+##============================================================================
+##  Apps that do not come from dnf.
+##============================================================================
+
+##----------------------------------------------------------------------------
+##  Claude Code, from Anthropic's native installer, into ~/.local/bin.
+##----------------------------------------------------------------------------
+check_claude_code() {
+    local claude
+    claude=$(command -v claude 2>/dev/null || true)
+    [[ -z $claude && -x $HOME/.local/bin/claude ]] && claude="$HOME/.local/bin/claude"
+
+    if [[ -n $claude ]]; then
+        green "Claude Code installed ($("$claude" --version 2>/dev/null | head -n 1))"
+        return 0
+    fi
+
+    if (( DRY_RUN )); then
+        would "install Claude Code (curl -fsSL https://claude.ai/install.sh | bash)"
+        return 0
+    fi
+
+    info "Installing Claude Code with Anthropic's installer..."
+    curl -fsSL https://claude.ai/install.sh | bash
+
+    if [[ -x $HOME/.local/bin/claude ]]; then
+        green "Claude Code installed ($("$HOME/.local/bin/claude" --version 2>/dev/null | head -n 1))"
+        return 0
+    fi
+    complain error "Claude Code is still not installed -- the installer's output above says why."
+    return 1
+}
+
+##----------------------------------------------------------------------------
+##  The newest GitHub release of a project, and the first of its assets that
+##  matches one of the patterns, in order of preference.
+##      latest_release <owner/repo> <regex>...  ->  tag<TAB>asset<TAB>url
+##----------------------------------------------------------------------------
+latest_release() {
+    curl -fsSL --max-time 30 "https://api.github.com/repos/$1/releases/latest" 2>/dev/null |
+        python3 -c '
+import json, re, sys
+try:
+    release = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+for pattern in sys.argv[1:]:
+    for asset in release.get("assets", []):
+        if re.search(pattern, asset["name"]):
+            print(release["tag_name"], asset["name"], asset["browser_download_url"], sep="\t")
+            sys.exit(0)
+sys.exit(1)' "${@:2}"
+}
+
+##  Download to a .part file and rename it into place, so an interrupted
+##  download never looks like an installed app.
+download() {
+    local url="$1" dest="$2"
+    mkdir -p -- "$(dirname "$dest")" || return 1
+    curl -fL --progress-bar -o "$dest.part" "$url" || { rm -f -- "$dest.part"; return 1; }
+    chmod +x -- "$dest.part" && mv -f -- "$dest.part" "$dest"
+}
+
+##----------------------------------------------------------------------------
+##  Give an AppImage a menu entry and an icon, built from the .desktop file
+##  and icon it carries inside.
+##      appimage_integrate <appimage> <desktop-file-name> <icon-name> <display-name>
+##----------------------------------------------------------------------------
+appimage_integrate() {
+    local appimage="$1" desktop="$2" icon="$3" name="$4"
+    local tmp embedded icon_name icon_file
+
+    tmp=$(mktemp -d) || return 1
+    ( cd "$tmp" && "$appimage" --appimage-extract '*.desktop' ) >/dev/null 2>&1
+    embedded=$(find "$tmp/squashfs-root" -maxdepth 1 -name '*.desktop' -print -quit 2>/dev/null)
+    if [[ -z $embedded ]]; then
+        rm -rf -- "$tmp"
+        return 1
+    fi
+
+    icon_name=$(sed -n 's/^Icon=//p' "$embedded" | head -n 1)
+    if [[ -n $icon_name ]]; then
+        ( cd "$tmp" && "$appimage" --appimage-extract "$icon_name.*" ) >/dev/null 2>&1
+        for icon_file in "$tmp/squashfs-root/$icon_name".{svg,png}; do
+            [[ -f $icon_file ]] || continue
+            case $icon_file in
+                *.svg) mkdir -p "$ICONS/scalable/apps" && cp -f -- "$icon_file" "$ICONS/scalable/apps/$icon.svg" ;;
+                *.png) mkdir -p "$ICONS/256x256/apps" && cp -f -- "$icon_file" "$ICONS/256x256/apps/$icon.png" ;;
+            esac
+            break
+        done
+    fi
+
+    mkdir -p -- "$APPLICATIONS" || { rm -rf -- "$tmp"; return 1; }
+    sed -e "s|^Exec=AppRun|Exec=\"$appimage\"|" \
+        -e "s|^Icon=.*|Icon=$icon|" \
+        -e "s|^Name=.*|Name=$name|" \
+        -e '/^TryExec=/d' \
+        "$embedded" > "$APPLICATIONS/$desktop" || { rm -rf -- "$tmp"; return 1; }
+
+    rm -rf -- "$tmp"
+    command -v kbuildsycoca6 >/dev/null 2>&1 && kbuildsycoca6 >/dev/null 2>&1
+    return 0
+}
+
+##----------------------------------------------------------------------------
+##  FreeCAD, the latest release, as GitHub's AppImage -- the way banshee has
+##  it: the AppImage under its release name in ~/Applications, with a
+##  versioned menu entry and icon (freecad-<version>).  An older one is left
+##  where it is; it is named, so it can be deleted by hand.
+##----------------------------------------------------------------------------
+check_freecad() {
+    local rel tag asset url path desktop icon old
+    local -a older=()
+
+    if ! rel=$(latest_release FreeCAD/FreeCAD '^FreeCAD_[0-9.]+-Linux-x86_64\.AppImage$'); then
+        if compgen -G "$APPS_DIR/FreeCAD_*.AppImage" >/dev/null; then
+            complain warn "could not ask GitHub for the latest FreeCAD release; the installed one was left as it is."
+        else
+            complain error "could not find the latest FreeCAD release on GitHub, so FreeCAD is not installed."
+        fi
+        return 1
+    fi
+    IFS=$'\t' read -r tag asset url <<< "$rel"
+
+    path="$APPS_DIR/$asset"
+    desktop="freecad-$tag.desktop"
+    icon="freecad-$tag"
+
+    for old in "$APPS_DIR"/FreeCAD_*-Linux-x86_64.AppImage; do
+        [[ -f $old && $old != "$path" ]] && older+=("${old##*/}")
+    done
+
+    if [[ -x $path && -f $APPLICATIONS/$desktop ]]; then
+        green "FreeCAD $tag, the latest release, is installed"
+        return 0
+    fi
+
+    if (( DRY_RUN )); then
+        [[ -f $path ]] || would "download FreeCAD $tag ($asset) into $(tildify "$APPS_DIR")"
+        would "add a menu entry for FreeCAD $tag ($desktop)"
+        return 0
+    fi
+
+    if [[ ! -f $path ]]; then
+        info "Downloading FreeCAD $tag (about 750 MB)..."
+        if ! download "$url" "$path"; then
+            complain error "the FreeCAD $tag download failed."
+            return 1
+        fi
+    fi
+    chmod +x -- "$path"
+
+    if ! appimage_integrate "$path" "$desktop" "$icon" "FreeCAD $tag"; then
+        complain error "FreeCAD $tag is in $(tildify "$path") but its menu entry could not be made."
+        return 1
+    fi
+
+    green "FreeCAD $tag installed"
+    if (( ${#older[@]} > 0 )); then
+        cont "Older FreeCAD AppImages are still in $(tildify "$APPS_DIR"): ${older[*]}"
+    fi
+}
+
+##----------------------------------------------------------------------------
+##  Bambu Studio, GitHub's AppImage, kept at the fixed name banshee uses
+##  (~/Applications/BambuStudio.AppImage) so the menu entry and the taskbar
+##  pin never change.  Bambu publishes a Fedora build only sometimes, so that
+##  is preferred, then the Ubuntu 24.04 build banshee runs.
+##
+##  The version is recorded in a machine-local stamp, so kdeinit updates only
+##  an AppImage it put there itself; one it finds without a stamp is left
+##  alone.
+##----------------------------------------------------------------------------
+check_bambu() {
+    local path="$APPS_DIR/BambuStudio.AppImage" stamp="$STATE_DIR/bambustudio.version"
+    local desktop=com.bambulab.BambuStudio.desktop rel tag asset url installed=''
+
+    [[ -r $stamp ]] && installed=$(<"$stamp")
+
+    ##  Found, not installed by kdeinit: left as it is, menu entry added if missing.
+    if [[ -f $path && -z $installed ]]; then
+        if [[ ! -f $APPLICATIONS/$desktop ]]; then
+            if (( DRY_RUN )); then
+                would "add a menu entry for Bambu Studio ($desktop)"
+                return 0
+            fi
+            appimage_integrate "$path" "$desktop" BambuStudio BambuStudio ||
+                { complain error "could not make a menu entry for $(tildify "$path")."; return 1; }
+        fi
+        green "Bambu Studio installed (not by kdeinit, so it is left as it is)"
+        return 0
+    fi
+
+    if ! rel=$(latest_release bambulab/BambuStudio 'fedora.*\.AppImage$' '(ubu24|ubuntu24).*\.AppImage$'); then
+        if [[ -f $path ]]; then
+            complain warn "could not ask GitHub for the latest Bambu Studio; the installed one was left as it is."
+        else
+            complain error "could not find the latest Bambu Studio on GitHub, so it is not installed."
+        fi
+        return 1
+    fi
+    IFS=$'\t' read -r tag asset url <<< "$rel"
+
+    if [[ -f $path && $installed == "$tag" && -f $APPLICATIONS/$desktop ]]; then
+        green "Bambu Studio $tag, the latest release, is installed"
+        return 0
+    fi
+
+    if [[ -f $path ]] && pgrep -f -- "$path" >/dev/null 2>&1; then
+        complain warn "Bambu Studio is running, so it was not updated to $tag.  Quit it and re-run kdeinit."
+        return 1
+    fi
+
+    if (( DRY_RUN )); then
+        if [[ $installed != "$tag" || ! -f $path ]]; then
+            would "download Bambu Studio $tag ($asset) as $(tildify "$path")"
+        fi
+        [[ -f $APPLICATIONS/$desktop ]] || would "add a menu entry for Bambu Studio ($desktop)"
+        return 0
+    fi
+
+    if [[ ! -f $path || $installed != "$tag" ]]; then
+        info "Downloading Bambu Studio $tag..."
+        if ! download "$url" "$path"; then
+            complain error "the Bambu Studio $tag download failed."
+            return 1
+        fi
+        mkdir -p -- "$STATE_DIR" && printf '%s\n' "$tag" > "$stamp"
+    fi
+
+    if [[ ! -f $APPLICATIONS/$desktop ]] &&
+       ! appimage_integrate "$path" "$desktop" BambuStudio BambuStudio; then
+        complain error "Bambu Studio is installed, but its menu entry could not be made."
+        return 1
+    fi
+    green "Bambu Studio $tag installed"
+}
+
+
+##============================================================================
+##  Plasma settings.  These talk to the running session (KWin, plasmashell,
+##  kglobalaccel), so they run only from inside Plasma.
+##============================================================================
+in_plasma_session() {
+    local desktop=${XDG_CURRENT_DESKTOP:-}
+    [[ ${desktop,,} == *kde* || ${desktop,,} == *plasma* ]] || return 1
+    gdbus introspect --session -d org.kde.KWin -o /KWin >/dev/null 2>&1 &&
+        gdbus introspect --session -d org.kde.plasmashell -o /PlasmaShell >/dev/null 2>&1
+}
+
+##  The value of a D-Bus property, unwrapped: 'text' -> text, uint32 6 -> 6.
+dbus_prop() {
+    gdbus call --session -d "$1" -o "$2" -m org.freedesktop.DBus.Properties.Get "$3" "$4" 2>/dev/null |
+        sed -E "s/^\(<(.*)>,\)$/\1/; s/^(uint32|int32|uint64|int64) //; s/^'(.*)'$/\1/"
+}
+
+dbus_set() {
+    gdbus call --session -d "$1" -o "$2" -m org.freedesktop.DBus.Properties.Set "$3" "$4" "$5" >/dev/null 2>&1
+}
+
+kread()  { kreadconfig6 --file "$@" 2>/dev/null; }
+kwrite() { kwriteconfig6 --notify --file "$@"; }
+
+##----------------------------------------------------------------------------
+##  Holding a key repeats it.  Plasma's on-screen keyboard (plasma-keyboard,
+##  KWin's input method on Fedora since 45) pops up an accent picker when a
+##  physical key is held -- "=" and friends then never repeat.  Its own
+##  diacriticsPopupEnabled switch turns that off; the Keyboard settings'
+##  "when a key is held" (KeyRepeat) is set to repeat as well, so neither
+##  half can bring it back.  NumLock on at login, as banshee has it, so the
+##  numeric keypad is numbers (the monitor shortcut works in both states).
+##----------------------------------------------------------------------------
+check_key_hold() {
+    local repeat diacritics numlock changed_diacritics=0
+
+    repeat=$(kread kcminputrc --group Keyboard --key KeyRepeat)
+    diacritics=$(kread plasmakeyboardrc --group General --key diacriticsPopupEnabled)
+    numlock=$(kread kcminputrc --group Keyboard --key NumLock)
+
+    if [[ $repeat == repeat && $diacritics == false && $numlock == 0 ]]; then
+        green "holding a key repeats it (no accent popup); NumLock is on at login"
+        return 0
+    fi
+
+    if (( DRY_RUN )); then
+        [[ $repeat == repeat ]]    || would "set Keyboard > when a key is held to repeat (KeyRepeat=${repeat:-default} -> repeat)"
+        [[ $diacritics == false ]] || would "turn off plasma-keyboard's accent popup (diacriticsPopupEnabled=${diacritics:-default} -> false)"
+        [[ $numlock == 0 ]]        || would "turn NumLock on at login (NumLock=${numlock:-default} -> 0)"
+        return 0
+    fi
+
+    [[ $repeat == repeat ]] || kwrite kcminputrc --group Keyboard --key KeyRepeat repeat
+    if [[ $diacritics != false ]]; then
+        kwrite plasmakeyboardrc --group General --key diacriticsPopupEnabled false
+        changed_diacritics=1
+    fi
+    [[ $numlock == 0 ]] || kwrite kcminputrc --group Keyboard --key NumLock 0
+
+    if [[ $(kread kcminputrc --group Keyboard --key KeyRepeat) == repeat &&
+          $(kread plasmakeyboardrc --group General --key diacriticsPopupEnabled) == false &&
+          $(kread kcminputrc --group Keyboard --key NumLock) == 0 ]]; then
+        green "holding a key now repeats it (accent popup off); NumLock on at login"
+        if (( changed_diacritics )) && pgrep -x plasma-keyboard >/dev/null 2>&1; then
+            complain warn "plasma-keyboard is running with the old setting; log out and back in if a held key"
+            cont "still brings up the accent popup."
+        fi
+        return 0
+    fi
+    complain error "could not write the key-repeat settings."
+    return 1
+}
+
+##----------------------------------------------------------------------------
+##  Touchpads: natural ("inverted") scrolling on, tap-to-click off.  Set live
+##  through KWin's input-device D-Bus API, and written to kcminputrc under
+##  the device's Libinput group, which is where KWin keeps them.  A machine
+##  with no touchpad gets nothing, silently.
+##----------------------------------------------------------------------------
+check_touchpads() {
+    local dev obj name vendor product natural tap rc=0
+    local kwin=org.kde.KWin iface=org.kde.KWin.InputDevice
+
+    for dev in $(dbus_prop $kwin /org/kde/KWin/InputDevice org.kde.KWin.InputDeviceManager devicesSysNames |
+                     grep -oE 'event[0-9]+'); do
+        obj=/org/kde/KWin/InputDevice/$dev
+        [[ $(dbus_prop $kwin "$obj" $iface touchpad) == true ]] || continue
+
+        name=$(dbus_prop $kwin "$obj" $iface name)
+        vendor=$(dbus_prop $kwin "$obj" $iface vendor)
+        product=$(dbus_prop $kwin "$obj" $iface product)
+        natural=$(dbus_prop $kwin "$obj" $iface naturalScroll)
+        tap=$(dbus_prop $kwin "$obj" $iface tapToClick)
+
+        if [[ $natural == true && $tap == false ]]; then
+            green "touchpad \"$name\": inverted scrolling on, tap-to-click off"
+            continue
+        fi
+
+        if (( DRY_RUN )); then
+            would "touchpad \"$name\": inverted scrolling on, tap-to-click off"
+            continue
+        fi
+
+        dbus_set $kwin "$obj" $iface naturalScroll '<true>'
+        dbus_set $kwin "$obj" $iface tapToClick '<false>'
+        kwrite kcminputrc --group Libinput --group "$vendor" --group "$product" --group "$name" \
+               --key NaturalScroll true
+        kwrite kcminputrc --group Libinput --group "$vendor" --group "$product" --group "$name" \
+               --key TapToClick false
+
+        if [[ $(dbus_prop $kwin "$obj" $iface naturalScroll) == true &&
+              $(dbus_prop $kwin "$obj" $iface tapToClick) == false ]]; then
+            green "touchpad \"$name\": inverted scrolling turned on, tap-to-click turned off"
+        else
+            complain error "could not change the settings of touchpad \"$name\"."
+            rc=1
+        fi
+    done
+    return $rc
+}
+
+##----------------------------------------------------------------------------
+##  Konsole opens in the top-left corner: banshee's KWin rule, position 0,0
+##  applied when the window first opens, so it can still be moved after.
+##
+##  The height is deliberately not in the rule.  Konsole remembers its own
+##  window size per screen setup (konsolestaterc: "5120x2160 screen: Height",
+##  "2 screens: ..." when docked), so a laptop screen and a big monitor each
+##  keep the size last used there.  The first Konsole on a new screen setup
+##  opens at the default size; size it once and close it.
+##
+##  The rule keeps banshee's id, which is how kdeinit knows it is its own --
+##  on banshee it is the rule already there.  Any other rule matching Konsole
+##  is someone else's and is only reported.
+##----------------------------------------------------------------------------
+KONSOLE_RULE_ID='46141a48-8344-47ce-b84e-a27b57025532'
+# shellcheck disable=SC2054  # "0,0" is one value: the position
+KONSOLE_RULE=(
+    description      'Konsole opens at (0,0)'
+    wmclass          konsole
+    wmclassmatch     2
+    position         0,0
+    positionrule     3
+)
+
+konsole_rule_correct() {
+    local i
+    for (( i = 0; i < ${#KONSOLE_RULE[@]}; i += 2 )); do
+        [[ $(kread kwinrulesrc --group "$KONSOLE_RULE_ID" --key "${KONSOLE_RULE[i]}") == "${KONSOLE_RULE[i+1]}" ]] || return 1
+    done
+}
+
+check_konsole_rule() {
+    local order id i new_order
+    local -a ids=() others=()
+
+    order=$(kread kwinrulesrc --group General --key Order)
+    IFS=',' read -r -a ids <<< "$order"
+
+    for id in ${ids[@]+"${ids[@]}"}; do
+        [[ $id == "$KONSOLE_RULE_ID" ]] && continue
+        if [[ $(kread kwinrulesrc --group "$id" --key wmclass) == *konsole* ]]; then
+            others+=("$(kread kwinrulesrc --group "$id" --key description)")
+        fi
+    done
+
+    if konsole_rule_correct && [[ ,$order, == *",$KONSOLE_RULE_ID,"* ]]; then
+        green "Konsole opens in the top-left corner (KWin rule)"
+    elif (( DRY_RUN )); then
+        would "add a KWin rule: Konsole opens in the top-left corner"
+    else
+        for (( i = 0; i < ${#KONSOLE_RULE[@]}; i += 2 )); do
+            kwriteconfig6 --file kwinrulesrc --group "$KONSOLE_RULE_ID" \
+                          --key "${KONSOLE_RULE[i]}" "${KONSOLE_RULE[i+1]}"
+        done
+
+        new_order=''
+        for id in ${ids[@]+"${ids[@]}"}; do
+            [[ -z $id || $id == "$KONSOLE_RULE_ID" ]] && continue
+            new_order+="${new_order:+,}$id"
+        done
+        new_order+="${new_order:+,}$KONSOLE_RULE_ID"
+        kwriteconfig6 --file kwinrulesrc --group General --key Order "$new_order"
+
+        gdbus call --session -d org.kde.KWin -o /KWin -m org.kde.KWin.reconfigure >/dev/null 2>&1
+
+        if konsole_rule_correct; then
+            green "Konsole now opens in the top-left corner (KWin rule)"
+        else
+            complain error "could not write the Konsole window rule to kwinrulesrc."
+            return 1
+        fi
+    fi
+
+    if (( ${#others[@]} > 0 )); then
+        complain warn "other window rules also match Konsole and may fight with kdeinit's:"
+        for i in "${others[@]}"; do cont "    $i"; done
+        return 1
+    fi
+}
+
+##----------------------------------------------------------------------------
+##  Konsole's look: banshee's profile (white on black, Noto Sans Mono 11,
+##  orange border on the active pane) as the default.  Copied only where
+##  there is nothing of that name already.
+##----------------------------------------------------------------------------
+check_konsole_profile() {
+    local dir="$XDG_DATA/konsole" f default rc=0
+    local -a copied=()
+
+    for f in MyProfile.profile WhiteOnBlack.colorscheme; do
+        if [[ ! -e $dir/$f ]]; then
+            if (( DRY_RUN )); then
+                would "copy kde/konsole/$f into $(tildify "$dir")"
+                continue
+            fi
+            mkdir -p -- "$dir" && cp -- "$DATA_DIR/konsole/$f" "$dir/$f" && copied+=("$f") ||
+                { complain error "could not copy $f into $(tildify "$dir")."; rc=1; }
+        fi
+        ##  One that exists is left alone even if it differs from kde/: it was
+        ##  edited in Konsole, which is deliberate.
+    done
+
+    default=$(kread konsolerc --group 'Desktop Entry' --key DefaultProfile)
+    if [[ -z $default ]]; then
+        if (( DRY_RUN )); then
+            would "make MyProfile Konsole's default profile"
+        else
+            kwriteconfig6 --file konsolerc --group 'Desktop Entry' --key DefaultProfile MyProfile.profile
+            default=$(kread konsolerc --group 'Desktop Entry' --key DefaultProfile)
+        fi
+    fi
+
+    if [[ $default == MyProfile.profile ]]; then
+        green "Konsole's default profile is MyProfile (white on black)${copied[*]:+ -- copied ${copied[*]}}"
+    elif [[ -n $default ]]; then
+        complain warn "Konsole's default profile is $default, not MyProfile; left as it is."
+        rc=1
+    fi
+    return $rc
+}
+
+##----------------------------------------------------------------------------
+##  Six virtual desktops in one row.  Added through KWin's D-Bus API, which
+##  applies at once and persists.  Never removed: windows may be on them.
+##----------------------------------------------------------------------------
+WANT_DESKTOPS=6
+
+check_desktops() {
+    local kwin=org.kde.KWin obj=/VirtualDesktopManager iface=org.kde.KWin.VirtualDesktopManager
+    local count rows
+
+    count=$(dbus_prop $kwin $obj $iface count)
+    rows=$(dbus_prop $kwin $obj $iface rows)
+
+    if [[ $count == "$WANT_DESKTOPS" && $rows == 1 ]]; then
+        green "$WANT_DESKTOPS virtual desktops, in one row"
+        return 0
+    fi
+    if (( count > WANT_DESKTOPS )); then
+        complain warn "there are $count virtual desktops, not $WANT_DESKTOPS; kdeinit does not remove desktops."
+        return 1
+    fi
+
+    if (( DRY_RUN )); then
+        would "have $WANT_DESKTOPS virtual desktops in one row (now $count in $rows row(s))"
+        return 0
+    fi
+
+    while (( count < WANT_DESKTOPS )); do
+        gdbus call --session -d $kwin -o $obj -m $iface.createDesktop \
+              "uint32 $count" "'Desktop $((count + 1))'" >/dev/null 2>&1 || break
+        count=$((count + 1))
+    done
+    [[ $rows == 1 ]] || dbus_set $kwin $obj $iface rows '<uint32 1>'
+
+    if [[ $(dbus_prop $kwin $obj $iface count) == "$WANT_DESKTOPS" &&
+          $(dbus_prop $kwin $obj $iface rows) == 1 ]]; then
+        green "$WANT_DESKTOPS virtual desktops, in one row (set up now)"
+        return 0
+    fi
+    complain error "could not set up $WANT_DESKTOPS virtual desktops in one row."
+    return 1
+}
+
+##----------------------------------------------------------------------------
+##  Ctrl+Meta+Left/Right switch desktops.  Plasma's defaults already, so this
+##  normally just confirms them; a missing key is added and existing keys on
+##  the action are kept.  Qt key codes, modifiers ORed in, as kglobalaccel
+##  carries them: Meta 0x10000000 | Ctrl 0x04000000 | Key_Left 0x01000012.
+##----------------------------------------------------------------------------
+DESKTOP_KEYS=(
+    'Switch One Desktop to the Left'  352321554 'Ctrl+Meta+Left'
+    'Switch One Desktop to the Right' 352321556 'Ctrl+Meta+Right'
+)
+
+kga() {
+    gdbus call --session -d org.kde.kglobalaccel -o /kglobalaccel \
+          -m "org.kde.KGlobalAccel.$1" "${@:2}" 2>/dev/null
+}
+
+check_desktop_keys() {
+    local i action code label id list key rc=0
+    local -a current
+
+    for (( i = 0; i < ${#DESKTOP_KEYS[@]}; i += 3 )); do
+        action=${DESKTOP_KEYS[i]} code=${DESKTOP_KEYS[i+1]} label=${DESKTOP_KEYS[i+2]}
+        id="['kwin', '$action', 'KWin', '$action']"
+        mapfile -t current < <(kga shortcutKeys "$id" | grep -oE '\(\[[0-9]+' | tr -d '([' | grep -vx 0)
+
+        if printf '%s\n' ${current[@]+"${current[@]}"} | grep -qx -- "$code"; then
+            green "$label: $action"
+            continue
+        fi
+        if (( DRY_RUN )); then
+            would "bind $label to $action"
+            continue
+        fi
+
+        list=''
+        for key in ${current[@]+"${current[@]}"} "$code"; do
+            list+="${list:+, }([$key, 0, 0, 0],)"
+        done
+        kga setForeignShortcutKeys "$id" "[$list]" >/dev/null
+
+        if kga shortcutKeys "$id" | grep -qE "\(\[$code,"; then
+            green "$label: $action (bound now)"
+        else
+            complain error "could not bind $label to $action -- set it in System Settings > Keyboard > Shortcuts."
+            rc=1
+        fi
+    done
+    return $rc
+}
+
+##----------------------------------------------------------------------------
+##  The MX Master 4's Haptic (thumb) button opens KWin's Overview, where a
+##  window can be dragged to another desktop.  Two halves, both Solaar's:
+##  the button must be "diverted" (sent to Solaar instead of acting as a
+##  plain mouse button), and a Solaar rule turns the press into the Overview
+##  shortcut.  Solaar runs in the tray (it autostarts from its package), and
+##  it rewrites its config on exit, so it is stopped while kdeinit changes
+##  anything and started again after.
+##----------------------------------------------------------------------------
+MOUSE_NAME='MX Master 4'
+
+check_mouse_button() {
+    local rules="$XDG_CONFIG/solaar/rules.yaml" divert restart=0 was_running=0 rc=0 pending=0
+
+    if ! command -v solaar >/dev/null 2>&1; then
+        complain error "solaar is not installed, so the mouse's Haptic button cannot be set up."
+        return 1
+    fi
+
+    if [[ ! -e $rules ]]; then
+        if (( DRY_RUN )); then
+            would "install the Solaar rule Haptic button -> Overview (kde/solaar/rules.yaml)"
+            pending=1
+        else
+            restart=1
+        fi
+    elif ! grep -q 'invokeShortcut, Overview' "$rules"; then
+        complain warn "$(tildify "$rules") has no Haptic -> Overview rule, and kdeinit does not edit"
+        cont "a rules file it did not write.  Add the rule from kde/solaar/rules.yaml in Solaar's"
+        cont "Rule Editor, or move the file aside and re-run kdeinit."
+        rc=1
+    fi
+
+    divert=$(timeout 30 solaar config "$MOUSE_NAME" divert-keys 2>/dev/null | grep '^divert-keys')
+    if [[ -z $divert ]]; then
+        complain warn "Solaar cannot see the $MOUSE_NAME (not connected?), so its Haptic button was"
+        cont "not checked.  Re-run kdeinit with the mouse on."
+        rc=1
+    elif [[ $divert != *'Haptic:Diverted'* ]]; then
+        if (( DRY_RUN )); then
+            would "divert the $MOUSE_NAME's Haptic button to Solaar"
+            pending=1
+        else
+            restart=1
+        fi
+    fi
+
+    if (( restart )); then
+        if pgrep -f 'bin/solaar' >/dev/null 2>&1; then
+            was_running=1
+            pkill -f 'bin/solaar'
+            sleep 2
+        fi
+
+        if [[ ! -e $rules ]]; then
+            mkdir -p -- "$(dirname "$rules")" && cp -- "$DATA_DIR/solaar/rules.yaml" "$rules" ||
+                { complain error "could not install $(tildify "$rules")."; rc=1; }
+        fi
+        if [[ -n $divert && $divert != *'Haptic:Diverted'* ]]; then
+            timeout 30 solaar config "$MOUSE_NAME" divert-keys Haptic Diverted >/dev/null 2>&1
+            divert=$(timeout 30 solaar config "$MOUSE_NAME" divert-keys 2>/dev/null | grep '^divert-keys')
+            if [[ $divert != *'Haptic:Diverted'* ]]; then
+                complain error "could not divert the $MOUSE_NAME's Haptic button -- in Solaar, set"
+                cont "Key/Button Diversion > Haptic to Diverted."
+                rc=1
+            fi
+        fi
+
+        (( was_running )) && setsid -f solaar --window=hide >/dev/null 2>&1
+    fi
+
+    if (( rc == 0 && ! pending )); then
+        green "$MOUSE_NAME: the Haptic button opens the Overview (Solaar)"
+    fi
+    return $rc
+}
+
+##----------------------------------------------------------------------------
+##  The panel and the desktop, through plasmashell's scripting API (the same
+##  one System Settings' layout scripts use; changes apply at once):
+##
+##    - one panel, at the bottom, 34 px thick, full width, not floating,
+##      always visible.  On several monitors that one panel stays on the
+##      primary screen and its task manager shows every window, as on
+##      banshee.  More than one panel is reported and left alone.
+##    - the task manager's pinned apps, banshee's list minus anything not
+##      installed here -- set once.  Pins changed after that are left alone,
+##      except that a pinned older FreeCAD is moved to the newest.
+##    - no Pager on the panel.  Plasma's default panel puts one right after
+##      the app menu; it shows nothing until there is a second desktop, so it
+##      appears once the six desktops exist.  banshee's panel has none.
+##    - small desktop icons (iconSize 1).
+##----------------------------------------------------------------------------
+PANEL_HEIGHT=34
+DESKTOP_ICON_SIZE=1
+PINNED=(
+    applications:systemsettings.desktop
+    preferred://filemanager
+    applications:org.kde.konsole.desktop
+    applications:com.onepassword.OnePassword.desktop
+    applications:brave-browser.desktop
+    applications:com.bambulab.BambuStudio.desktop
+    applications:proton.vpn.app.gtk.desktop
+    "applications:Baldur's Gate 3.desktop"
+    applications:vlc.desktop
+    applications:FREECAD
+)
+
+desktop_file_exists() {
+    local d
+    for d in "$APPLICATIONS" /usr/local/share/applications /usr/share/applications \
+             "$XDG_DATA/flatpak/exports/share/applications" /var/lib/flatpak/exports/share/applications; do
+        [[ -f $d/$1 ]] && return 0
+    done
+    return 1
+}
+
+##  The newest freecad-<version>.desktop kdeinit (or banshee's setup) made.
+newest_freecad_desktop() {
+    local f
+    for f in "$APPLICATIONS"/freecad-*.desktop; do
+        [[ -f $f ]] && printf '%s\n' "${f##*/}"
+    done | sort -V | tail -n 1
+}
+
+wanted_pins() {
+    local pin name freecad out=''
+    freecad=$(newest_freecad_desktop)
+    for pin in "${PINNED[@]}"; do
+        [[ $pin == applications:FREECAD ]] && { [[ -n $freecad ]] && pin="applications:$freecad" || continue; }
+        if [[ $pin == applications:* ]]; then
+            name=${pin#applications:}
+            desktop_file_exists "$name" || continue
+        fi
+        out+="${out:+,}$pin"
+    done
+    printf '%s' "$out"
+}
+
+##  Run a plasmashell script and print what it print()ed.  gdbus hands the
+##  reply back as a GVariant tuple, which is also a valid Python literal.
+##  gdbus also unescapes \n and \t in the script on the way in, which puts a
+##  raw newline inside a JS string -- a syntax error -- so scripts build them
+##  with String.fromCharCode instead.
+plasma_script() {
+    gdbus call --session -d org.kde.plasmashell -o /PlasmaShell \
+          -m org.kde.PlasmaShell.evaluateScript "$1" 2>/dev/null |
+        python3 -c 'import ast, sys
+t = sys.stdin.read().strip()
+if t:
+    sys.stdout.write(ast.literal_eval(t)[0])'
+}
+
+js_string() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; printf '"%s"' "$s"; }
+
+check_panel_and_icons() {
+    local state line panels=0 location='' height='' floating='' lengthmode='' hiding='' launchers='' pagers=0
+    local -a icon_sizes=() panel_fix=() notes=()
+    local want_pins set_pins=0 pins_done newest old_freecad js rc=0 n
+
+    state=$(plasma_script '
+var NL = String.fromCharCode(10), TAB = String.fromCharCode(9);
+var ps = panels();
+print("panels" + TAB + ps.length + NL);
+if (ps.length == 1) {
+    var p = ps[0];
+    print(["panel", p.location, p.height, p.floating, p.lengthMode, p.hiding].join(TAB) + NL);
+    print("pagers" + TAB + p.widgets("org.kde.plasma.pager").length + NL);
+    var tm = p.widgets("org.kde.plasma.icontasks");
+    if (tm.length > 0) { tm[0].currentConfigGroup = ["General"]; print("launchers" + TAB + tm[0].readConfig("launchers") + NL); }
+}
+var ds = desktops();
+for (var i = 0; i < ds.length; i++) { ds[i].currentConfigGroup = ["General"]; print("icons" + TAB + ds[i].readConfig("iconSize") + NL); }')
+
+    if [[ -z $state ]]; then
+        complain error "plasmashell's scripting API did not answer, so the panel and icons were not checked."
+        return 1
+    fi
+
+    while IFS=$'\t' read -r -a line; do
+        case ${line[0]:-} in
+            panels)    panels=${line[1]} ;;
+            panel)     location=${line[1]} height=${line[2]} floating=${line[3]} lengthmode=${line[4]} hiding=${line[5]} ;;
+            pagers)    pagers=${line[1]:-0} ;;
+            launchers) launchers=${line[1]:-} ;;
+            icons)     icon_sizes+=("${line[1]:-}") ;;
+        esac
+    done <<< "$state"
+
+    ##  The panel itself.
+    if (( panels != 1 )); then
+        complain warn "there are $panels panels; kdeinit sets up one and leaves these alone."
+        rc=1
+    else
+        [[ $location == bottom ]]           || panel_fix+=("location=bottom")
+        [[ $height == "$PANEL_HEIGHT" ]]    || panel_fix+=("height=$PANEL_HEIGHT")
+        [[ $floating == false ]]            || panel_fix+=("not floating")
+        [[ $lengthmode == fill ]]           || panel_fix+=("full width")
+        [[ $hiding == none ]]               || panel_fix+=("always visible")
+        (( pagers == 0 ))                   || panel_fix+=("no Pager")
+    fi
+
+    ##  The pins.
+    want_pins=$(wanted_pins)
+    pins_done=$(state_get pins-set)
+    newest=$(newest_freecad_desktop)
+    if (( panels == 1 )) && [[ $launchers != "$want_pins" ]]; then
+        if [[ -z $pins_done ]]; then
+            set_pins=1
+        elif [[ -n $newest ]]; then
+            old_freecad=$(tr ',' '\n' <<< "$launchers" | grep -E '^applications:freecad-.*\.desktop$' |
+                              grep -vx "applications:$newest" | head -n 1)
+            if [[ -n $old_freecad ]]; then
+                want_pins=$(tr ',' '\n' <<< "$launchers" | sed "s|^$old_freecad\$|applications:$newest|" | paste -sd, -)
+                set_pins=1
+            fi
+        fi
+    fi
+
+    ##  Desktop icons.
+    local need_icons=0 size
+    for size in ${icon_sizes[@]+"${icon_sizes[@]}"}; do
+        [[ $size == "$DESKTOP_ICON_SIZE" ]] || need_icons=1
+    done
+
+    if (( ${#panel_fix[@]} == 0 && ! set_pins && ! need_icons )); then
+        (( panels == 1 )) && green "panel: bottom, ${PANEL_HEIGHT} px, full width, not floating, no Pager; pinned apps as set"
+        green "desktop icons are small (size $DESKTOP_ICON_SIZE)"
+        [[ -z $pins_done && $launchers == "$want_pins" ]] && (( ! DRY_RUN )) && state_set pins-set 1
+        return $rc
+    fi
+
+    if (( DRY_RUN )); then
+        (( ${#panel_fix[@]} )) && would "panel: ${panel_fix[*]}"
+        (( set_pins ))         && would "pin: ${want_pins//,/, }"
+        (( need_icons ))       && would "make desktop icons small (size $DESKTOP_ICON_SIZE)"
+        return $rc
+    fi
+
+    js='var ps = panels();
+if (ps.length == 1) {
+    var p = ps[0];
+    if (p.location != "bottom") p.location = "bottom";
+    if (p.height != '"$PANEL_HEIGHT"') p.height = '"$PANEL_HEIGHT"';
+    if (p.floating) p.floating = false;
+    if (p.lengthMode != "fill") p.lengthMode = "fill";
+    if (p.hiding != "none") p.hiding = "none";
+    var pg = p.widgets("org.kde.plasma.pager");
+    for (var j = 0; j < pg.length; j++) pg[j].remove();'
+    if (( set_pins )); then
+        js+='
+    var tm = p.widgets("org.kde.plasma.icontasks");
+    if (tm.length > 0) { tm[0].currentConfigGroup = ["General"]; tm[0].writeConfig("launchers", '"$(js_string "$want_pins")"'.split(",")); }'
+    fi
+    js+='
+}
+var ds = desktops();
+for (var i = 0; i < ds.length; i++) { ds[i].currentConfigGroup = ["General"]; ds[i].writeConfig("iconSize", '"$DESKTOP_ICON_SIZE"'); }
+print("done");'
+
+    if [[ $(plasma_script "$js") != "done" ]]; then
+        complain error "plasmashell did not accept the panel / icon changes."
+        return 1
+    fi
+
+    (( ${#panel_fix[@]} )) && notes+=("panel: ${panel_fix[*]}")
+    (( set_pins ))         && notes+=("pinned apps set")
+    (( need_icons ))       && notes+=("desktop icons small")
+    (( set_pins )) && state_set pins-set 1
+    n=$(IFS=';'; printf '%s' "${notes[*]}")
+    green "Plasma layout updated -- ${n//;/; }"
+    return $rc
+}
+
+##----------------------------------------------------------------------------
+##  init does the rest -- shell, git, the monitor-input shortcut on
+##  Ctrl+Alt+NumPad 7 (both NumLock forms), kdotool, groups.
+##----------------------------------------------------------------------------
+run_init() {
+    if (( DRY_RUN )); then
+        would "run $(tildify "$SCRIPT_DIR")/init (shell, git, the monitor-input shortcut, kdotool, groups)"
+        return 0
+    fi
+    info "Running $(tildify "$SCRIPT_DIR")/init -- it reports on its own:"
+    info ""
+    if ! bash "$SCRIPT_DIR/init"; then
+        complain error "init reported errors (above)."
+        return 1
+    fi
+}
+
+
+##============================================================================
+##  Main
+##============================================================================
+info "kdeinit from $(tildify "$SCRIPT_DIR") on $OS_NAME"
+(( DRY_RUN )) && info "Dry run: nothing will be changed."
+
+section "Repositories"
+check_rpmfusion
+check_openh264_repo
+check_brave_repo
+check_1password_repo
+check_protonvpn_repo
+
+section "KDE Plasma"
+check_kde_desktop
+check_display_manager
+
+section "Packages"
+check_packages
+check_syncthing
+
+section "Apps outside dnf"
+check_claude_code
+check_freecad
+check_bambu
+
+section "Plasma settings"
+if in_plasma_session; then
+    check_key_hold
+    check_touchpads
+    check_konsole_rule
+    check_konsole_profile
+    check_desktops
+    check_desktop_keys
+    check_mouse_button
+    check_panel_and_icons
+else
+    complain warn "this is not a Plasma session, so the Plasma settings were not applied."
+    cont "Log into Plasma and run kdeinit again to apply them."
+fi
+
+section "init"
+run_init
+
+info ""
+if (( ${#REBOOT_REASONS[@]} > 0 )); then
+    complain warn "reboot to finish ($(IFS=';'; printf '%s' "${REBOOT_REASONS[*]}" | sed 's/;/; /g')),"
+    cont "then log into Plasma and run kdeinit again for the Plasma settings."
+fi
+
+if (( DRY_RUN )); then
+    info "Dry run: $PENDING change(s) would be made."
+fi
+if (( ERRORS > 0 )); then
+    red "$ERRORS error(s), $WARNINGS warning(s)."
+    exit 1
+elif (( WARNINGS > 0 )); then
+    yellow "$WARNINGS warning(s)."
+    exit 0
+else
+    green "All checks passed."
+    exit 0
+fi

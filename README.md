@@ -47,11 +47,39 @@ Output colours mean one specific thing:
 Something missing that `init` then creates is **green**, not a failure. Red is reserved for the
 state the run actually leaves behind.
 
+## `kdeinit`: a new Fedora box, set up like `banshee`
+
+`kdeinit` runs **only on Fedora** (anything else: it says so and changes nothing). It turns a
+fresh install, GNOME included, into something close to `banshee`, then runs `init`:
+
+- **Repositories:** RPM Fusion, OpenH264, Brave, 1Password, Proton VPN.
+- **KDE Plasma** (`@kde-desktop-environment`) and Plasma's login screen. GNOME stays installed.
+- **Packages:** Brave, 1Password, Proton VPN, VLC, OBS, Syncthing (started at login as a user
+  service), Solaar, ddcutil, meld, kdiff3, git, the
+  H.264/H.265 codecs (libavcodec-freeworld, x264/x265, OBS's x264 plugin, gstreamer), and the
+  GPU's video drivers (NVIDIA, Intel or AMD).
+- **Outside dnf:** Claude Code (native installer), the latest FreeCAD and Bambu Studio AppImages
+  in `~/Applications` with menu entries.
+- **Plasma settings** (only from inside a Plasma session):
+  - Holding a key repeats it (no accent popup).
+  - Touchpads: inverted scrolling on, tap-to-click off.
+  - Konsole opens top left, with banshee's profile.
+  - Six desktops in one row; Ctrl+Meta+Left/Right switch between them.
+  - The MX Master 4's Haptic button opens the Overview (via Solaar).
+  - One 34 px panel at the bottom, with no desktop Pager, and banshee's pinned apps; small desktop icons.
+
+Run it twice: once from whatever session the box boots into, then reboot, log into Plasma,
+and run it again for the Plasma settings. `kdeinit --dry-run` lists what would change. It
+follows `init`'s rules: it is safe to re-run, it uses the same colors, and it never overwrites
+a file it didn't create. dnf shows its list and asks before anything big.
+
 ## Layout
 
 ```
 ~/.linuxjjk/
 ├── init                        installer + health checker (bash)
+├── kdeinit                     Fedora only: KDE Plasma, banshee's settings and apps, then init
+├── kde/                        data kdeinit installs (Konsole profile, Solaar rule)
 ├── bashrc_jjk                  bash config, sourced by ~/.bashrc
 ├── .aliases                    shell functions, sourced by bashrc_jjk
 ├── .gitconfig                  portable git config; ~/.gitconfig symlinks here

@@ -1,0 +1,6 @@
+%YAML 1.3
+---
+- Key: [Haptic, pressed]
+- Execute: [gdbus, call, --session, --dest, org.kde.kglobalaccel, --object-path, /component/kwin,
+    --method, org.kde.kglobalaccel.Component.invokeShortcut, Overview]
+...

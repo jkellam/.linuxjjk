@@ -49,6 +49,8 @@ non-trivial:**
 
 ```
 init                     installer + health checker (bash, set -u, ~1600 lines)
+kdeinit                  Fedora-only: repos, KDE Plasma, apps/codecs, Plasma settings, then init
+kde/                     data kdeinit copies (konsole/ profile+colorscheme, solaar/rules.yaml)
 bashrc_jjk               bash config; sourced by every interactive shell via init's hook
 .aliases                 shell *functions* (not aliases); ~/.aliases symlinks here
 .gitconfig               portable git config; ~/.gitconfig symlinks here; [include]s ~/.gitid
@@ -114,6 +116,14 @@ Machine-local, deliberately **not** in the repo: `~/.gitid` (git identity),
   contents) with the machine-local stamp. It only runs `install.sh` when one of those
   fails, and refuses while VS Code is running.
 
+- **`kdeinit`**: refuses unless os-release `ID` is exactly `fedora` (`KDEINIT_OS_RELEASE`
+  overrides the path, for tests). Uses the same printers and tally as `init`, plus `would()` for
+  `--dry-run`. The Plasma checks run only inside a Plasma session. Owned things: the KWin Konsole
+  rule id `46141a48-…` (banshee's own, position only; Konsole saves its height per resolution), the Bambu stamp in `~/.local/state/linuxjjk/`, and `pins-set` in
+  `~/.config/linuxjjk/kdeinit.state`. Everything else it finds is left alone. Plasma scripts:
+  build `\n` with `String.fromCharCode` (gdbus unescapes it). Details are in the doc's
+  "`kdeinit`" section.
+
 ## Working conventions
 
 - Bash style used throughout: `##---` banner comments explaining *why*, `local` everywhere,
@@ -166,6 +176,10 @@ Machine-local, deliberately **not** in the repo: `~/.gitid` (git identity),
   before every push.
 
 ## Known stale spots / warts (verified 2026-12-06; not yet fixed)
+
+- The press-and-hold accent popup is back on banshee (plasma-keyboard's
+  `diacriticsPopupEnabled`). `kdeinit` fixes it, but `kdeinit` is uncommitted and not yet run
+  for real here.
 
 - `kdiff3` is **not installed on banshee**, though `.gitconfig` makes it `merge.tool`,
   so `git mergetool` fails here.

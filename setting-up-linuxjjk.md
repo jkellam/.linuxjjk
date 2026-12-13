@@ -76,6 +76,10 @@ state of his machine back to him — he knows.
 ```
 ~/.linuxjjk/
 ├── init                      the installer/health-checker (bash)
+├── kdeinit                   Fedora only: Plasma + banshee's settings and apps, then init
+├── kde/                      data kdeinit copies into place
+│   ├── konsole/              MyProfile.profile, WhiteOnBlack.colorscheme (from banshee)
+│   └── solaar/rules.yaml     Haptic button -> KWin Overview (from banshee)
 ├── bashrc_jjk               his bash config, sourced by ~/.bashrc
 ├── .aliases                  shell functions, sourced by bashrc_jjk
 ├── .gitconfig                portable git config; ~/.gitconfig symlinks here
@@ -688,6 +692,76 @@ The monitor's KVM may move the keyboard along with the picture. Then the press
 that switches back lands on the other machine, which needs the same shortcut —
 it reads `19` and goes to DisplayPort.
 
+## `kdeinit` (2026-12-06)
+
+A second script, for standing up a **new Fedora machine** close to `banshee`.
+It refuses anywhere but Fedora: `ID` in `/etc/os-release` must be exactly
+`fedora`, so derivatives such as Asahi Remix are refused too.
+`KDEINIT_OS_RELEASE` overrides the path, and exists only for testing that.
+It also refuses to run as root. `--dry-run` prints `would:` lines and
+changes nothing. Same printers, tally and color rules as `init`. At the end
+it runs `init`.
+
+Run it twice: once from any session (GNOME is fine), then reboot into Plasma
+and run it again. The Plasma settings need the live session (KWin,
+plasmashell, kglobalaccel over D-Bus), so outside Plasma they get one yellow
+"log into Plasma and re-run".
+
+| Section | What, and how |
+|---|---|
+| Repositories | RPM Fusion free/nonfree (release rpms), `fedora-cisco-openh264` (`dnf config-manager setopt`), Brave (`addrepo --from-repofile`), 1Password (key plus a hand-written `.repo`, as 1Password documents; an existing but disabled `1password.repo` is yellow and left alone), Proton VPN (the newest `protonvpn-stable-release-*.noarch.rpm` from the per-release directory listing). Each one only when it's not already enabled. |
+| KDE Plasma | `sudo dnf install @kde-desktop-environment` (interactive) if `plasma-workspace` is missing. The login screen is `plasmalogin`, or `sddm` where that's missing: `systemctl enable --force` and disable the old one. GNOME is not removed. Needs a reboot. |
+| Packages | One interactive `dnf install --skip-unavailable` of whatever is missing: apps, codecs and GPU packages picked by PCI vendor (`10de` NVIDIA: akmod-nvidia, cuda, libva-nvidia-driver; `8086` Intel: intel-media-driver, mesa-va-drivers-freeworld; `1002` AMD: mesa-va-drivers-freeworld). A fresh NVIDIA install warns to wait for akmods and, with Secure Boot on, prints the `kmodgenca` / `mokutil --import` steps. |
+| Syncthing | `syncthing` is in the package list; then `systemctl --user enable --now syncthing.service`, the user unit Fedora's package ships, as on banshee. Pairing and folders are left to its web UI (`http://127.0.0.1:8384`). The `syncthing-health` units are not installed by kdeinit. |
+| Claude Code | `curl -fsSL https://claude.ai/install.sh \| bash` if `claude` isn't found. |
+| FreeCAD | Latest GitHub release AppImage, under its release name in `~/Applications`, with `freecad-<ver>.desktop` and icon `freecad-<ver>` built from the AppImage's own desktop file (`--appimage-extract`). This is banshee's convention. Older AppImages are listed, not deleted. |
+| Bambu Studio | `~/Applications/BambuStudio.AppImage`, a fixed name so the pin never changes. Prefers a `fedora` asset, else `ubu24`/`ubuntu24`. The version goes in `~/.local/state/linuxjjk/bambustudio.version`. kdeinit updates only an AppImage it stamped itself; one with no stamp (banshee's) is left alone. Not updated while running. |
+| Key hold | `kcminputrc [Keyboard] KeyRepeat=repeat`, `plasmakeyboardrc [General] diacriticsPopupEnabled=false`, `NumLock=0` (on at login). |
+| Touchpads | Every KWin input device with `touchpad=true`: `naturalScroll` true and `tapToClick` false, live over D-Bus and in `kcminputrc [Libinput][vendor][product][name]`. |
+| Konsole | Banshee's KWin rule, under banshee's own id `46141a48-…`: wmclass `konsole`, position 0,0, "apply initially" (3). On banshee it is already the rule there. No height in the rule, on purpose: Konsole saves its window size per screen setup (`~/.local/state/konsolestaterc`, `5120x2160 screen: Height`, or `2 screens: …` when docked), so a laptop screen and the big monitor each keep their own size. Only the first Konsole on a new setup opens at the default size. One catch: the size is saved on close under the resolution active *then*. Any other Konsole rule is yellow. `kde/konsole/*` is copied if absent; `DefaultProfile` is set if unset. |
+| Desktops | `createDesktop` up to 6, `rows` = 1. Never removes one (more than 6 is yellow). |
+| Shortcuts | Ctrl+Meta+Left/Right (352321554 / 352321556) on KWin's "Switch One Desktop to the Left/Right". These are Plasma's defaults, so normally just confirmed; existing keys are kept. |
+| Mouse button | Solaar: `kde/solaar/rules.yaml` if there's no rules file (an existing one without the rule is yellow, never edited), and `solaar config "MX Master 4" divert-keys Haptic Diverted`. Solaar is stopped while changing these, since it rewrites its config on exit, then restarted. A mouse that isn't connected is yellow. |
+| Panel / icons | Through `evaluateScript`. If there's exactly one panel: bottom, 34 px, `floating` false, `lengthMode` fill, `hiding` none, and any Pager widget removed. Plasma's default panel layout puts the Pager right after the app menu; it stays empty until a second desktop exists, so it appears once kdeinit makes six. Banshee's panel has none; Jeff removed it by hand. More than one panel is yellow. Pins are banshee's list minus desktop files not installed here, set **once** (`pins-set` in `~/.config/linuxjjk/kdeinit.state`); later only an old `freecad-*.desktop` pin is moved to the newest. Desktop `iconSize` = 1. |
+
+**The press-and-hold popup, found 2026-12-06.** The earlier fix (2026-10-23)
+removed imsettings. The popup came back with the Fedora 45 upgrade
+(2026-11-12), which brought `plasma-keyboard` 6.8 as KWin's input method. Its
+`diacriticsPopupEnabled` defaults to true, and `KeyRepeat` defaults to
+`accent` when `QT_IM_MODULE=plasmaim`. kdeinit sets both. Not yet applied on
+banshee, and whether it takes effect without logging out is unverified.
+
+**Tested 2026-12-06:**
+
+- `bash -n` and `shellcheck -S warning` both clean.
+- Non-Fedora refusal (Ubuntu, Mint, Asahi Remix, no os-release); `--help`;
+  a bad option.
+- Dry run on banshee: plain, under a pty, and with `env -i`.
+- A throwaway Fedora 45 container (`registry.fedoraproject.org/fedora:45`,
+  test user with sudo, GitHub and claude.ai blocked):
+  - the repos were really added, and are green on the re-run
+  - all 24 package names resolve together (Syncthing, added later, makes 25) with no misses
+  - declining dnf's prompts leaves red errors
+  - non-Plasma gives the yellow line
+  - the git gap this turned up is now fixed
+- The Konsole rule, key-hold, profile and state checks were run against a
+  sandbox `XDG_CONFIG_HOME` / `XDG_DATA_HOME`, using a copy of banshee's
+  `kwinrulesrc`: empty config gets the rule and is green on the re-run;
+  banshee's copy is green and left untouched; a foreign rule is yellow.
+- Pager removal, against the real panel: a Pager added by script was removed,
+  the re-run was green, and the widget order was identical to before.
+- The panel write script was run against the real plasmashell with values
+  identical to the current ones (a no-op; `done` returned, the applets file
+  unchanged).
+
+**Not yet exercised:**
+
+- a full install to a real Plasma desktop
+- the touchpad, desktop and shortcut *writes*
+- the Solaar restart path
+- the AppImage downloads (the integration code mirrors what was done by hand
+  for banshee's FreeCAD)
+
 ## Traps found the hard way
 
 Each of these cost real debugging time. Don't re-learn them.
@@ -790,6 +864,14 @@ suddenly depends on a mounted stick. To *test* a copy, run it against a sandbox
 
 Assigning to it is an error. The variable is `REQUIRED_GROUPS`.
 
+### gdbus unescapes `\n` inside a plasmashell script
+
+`gdbus call … evaluateScript 'print("x\n");'` fails with a JS syntax error:
+gdbus turns `\n` into a real newline before plasmashell parses the string.
+Build newlines and tabs with `String.fromCharCode(10)` / `(9)`.
+Separately, `print()` output from `evaluateScript` comes back concatenated,
+with no newlines added.
+
 ### Others
 
 - A repaired problem must not still count as an error. First version reported
@@ -884,6 +966,10 @@ Checked read-only; `init` itself was not run.
 - Syncthing health units are installed in `~/.config/systemd/user/` (see
   `bin/syncthing-health` above).
 - Whether a full `init` has run since checks 7 and 8 changed is not recorded.
+- **The press-and-hold accent popup is back** (plasma-keyboard; see `kdeinit`).
+  `kdeinit --dry-run` here wants to change only that, the touchpad
+  "Logitech USB Receiver" (event7, a real multitouch touchpad behind the
+  receiver; the MX Master is event2), and kdiff3.
 
 ## Open items
 
@@ -894,6 +980,8 @@ Checked read-only; `init` itself was not run.
   change and `bin/syncthing-health`). `origin` is a **public** GitHub repo.
   Ask before every push.
 - **`kdiff3` missing on `banshee`** — install it, or change `merge.tool`.
+  `kdeinit` installs it.
+- **`kdeinit` is uncommitted and not yet run for real on `banshee`.**
 - **The USB sticks are stale again** — none of the 2026-10 or later work is on
   them. Ask before syncing.
 
