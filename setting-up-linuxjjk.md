@@ -620,8 +620,16 @@ height); `scanflatbed` takes one page from the glass. The scanner cannot
 detect a document's size, so a smaller original lands on a letter page.
 
 The device is the static `airscan:e0:Canon MF743Cdw` entry in
-`/etc/sane.d/airscan.conf`, because mDNS does not cross the VLANs; the
-scripts' `ESCL=` URL must match it.
+`/etc/sane.d/airscan.conf`, which uses `printer.home`; the scripts' `ESCL=`
+URL must match it.
+
+**Discovery works now, found 2026-12-20.** The entry was static because mDNS
+did not cross the VLANs. Since 2026-12-13 the network's mDNS Proxy carries
+the printer's Bonjour announcements, so `scanimage -L` also lists the scanner
+as `airscan:e2:Jeff's Printer`. The static entry stays anyway: the
+discovered name follows the printer's Bonjour name, which can change (the
+printer renames itself when it sees its name in use, which is how it once
+got a garbled one), and discovery takes time and can come back incomplete.
 
 Both scripts first ask `…/eSCL/ScannerStatus` with a 10 s timeout. After every
 scan the scanner's port 80 silently drops connections for about 5 minutes, and
